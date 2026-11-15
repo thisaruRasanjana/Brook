@@ -1,0 +1,42 @@
+# System Architecture (kept local, not tracked in git)
+Brook A Lightweight Distributed Log in Go — System Architecture.md
+
+# Build output
+/brook
+/brookctl
+/brookbench
+/bin/
+/dist/
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+vendor/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Coverage
+coverage.out
+coverage.html
+
+# Profiling
+*.prof
+*.pprof
+
+# Data directories (local testing)
+/data/
+/tmp/
