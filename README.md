@@ -1,1 +1,160 @@
 # Brook
+
+A lightweight, Kafka-style distributed commit log written in Go.
+
+Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
+
+> **Current Status:** **Phase 1 complete** (foundations, `RecordBatch v2` codec, and segmented commit log storage engine). Networking, consumer groups, Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
+
+---
+
+## Design Principles
+
+- **Network-agnostic log engine:** `internal/log` handles segments, sparse indexing, recovery, and retention with zero knowledge of networking, brokers, or clustering.
+- **Protocol-agnostic API layer:** Internal request handlers operate on native structs; wire codecs translate bytes at the transport edge.
+- **Kafka-shaped internals:** Uses Kafka's 61-byte `RecordBatch v2` layout on disk from the start so future Kafka wire compatibility is a codec adapter rather than a storage rewrite.
+- **Lean memory:** Relies on the OS page cache rather than an in-process record cache; active segment indexes stay in memory while sealed segment indexes use `ReadAt` (`pread`).
+- **Correctness before speed:** Every phase pairs implementation with property tests, crash-recovery tests, race detection (`-race`), and fuzzing before optimization.
+- **Standard library first:** Minimal dependencies, each documented in an Architecture Decision Record (`docs/adr/`).
+
+---
+
+## Architecture
+
+```
+ Clients: brookctl, Go client, later Kafka clients
+        │ TCP
+┌───────▼──────────────────────────────────────┐
+│ Transport: listener, connections, framing     │
+│   wire/native            wire/kafka (Phase 7) │
+├───────────────────────────────────────────────┤
+│ API layer: protocol-agnostic request handlers │
+├───────────────┬───────────────┬───────────────┤
+│ Partition mgr │ Group         │ Controller    │
+│ produce/fetch │ coordinator   │ (Raft group,  │
+│ purgatory     │               │  metadata)    │
+├───────────────┴───────┬───────┴───────────────┤
+│ Replication: fetchers, ISR, HW, leader epochs │
+├───────────────────────┴───────────────────────┤
+│ Log engine: segments, index, recovery         │
+├───────────────────────────────────────────────┤
+│ Disk and OS page cache                        │
+└───────────────────────────────────────────────┘
+```
+
+### Repository Layout
+
+```
+brook/
+  cmd/
+    brook/             Broker daemon entrypoint
+    brookctl/          CLI client (stub)
+    brookbench/        Load generator (stub)
+  internal/
+    batch/             Kafka RecordBatch v2 encode, decode, CRC-32C, stamping
+    log/               Segmented commit log, sparse .index, checkpoints, recovery, retention
+    config/            YAML configuration loader and defaults
+    api/               Protocol-agnostic request/response structs (stub)
+    wire/native/       Native wire protocol codec (stub)
+    wire/kafka/        Kafka wire protocol codec (stub)
+    server/            TCP transport listener (stub)
+    broker/            Partition manager, produce/fetch, purgatory (stub)
+    group/             Consumer group coordinator (stub)
+    raft/              Raft consensus for metadata (stub)
+    controller/        Metadata state machine (stub)
+    replication/       Follower fetchers, ISR, high watermark (stub)
+    metrics/           Prometheus instrumentation (stub)
+  pkg/client/          Public Go client library (stub)
+  docs/
+    adr/               Architecture Decision Records
+    phases/            Per-phase implementation & verification reports
+  test/                End-to-end & chaos tests (planned)
+  bench/               Benchmark scripts & results (planned)
+```
+
+---
+
+## Roadmap
+
+| Phase | Scope | Status | Report |
+|---|---|---|---|
+| **Phase 0** | Repo layout, Go module, YAML config, `slog`, `Makefile`, CI | Complete | [phase-0.md](docs/phases/phase-0.md) |
+| **Phase 1** | `RecordBatch v2` codec (`internal/batch`) & segmented log engine (`internal/log`) | Complete | [phase-1.md](docs/phases/phase-1.md) |
+| **Phase 2** | Native wire protocol, single-node TCP broker, `brookctl`, Go client | Planned | — |
+| **Phase 3** | Consumer groups, `__consumer_offsets`, rebalancing, offset commits | Planned | — |
+| **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Planned | — |
+| **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Planned | — |
+| **Phase 6** | Partition replication, ISR tracking, high watermark, `acks=all` | Planned | — |
+| **Phase 7** | Kafka wire-protocol compatibility & client matrix tests | Planned | — |
+| **Phase 8** | Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak tests, release | Planned | — |
+| **Phase 9** | End-to-end AI embedding pipeline demo (Docker Compose) | Planned | — |
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Go `1.26+` (matches `go.mod`)
+- `make`
+
+### Build & Run
+
+```bash
+# Build brook, brookctl, and brookbench into bin/
+make build
+
+# Print version
+./bin/brook --version
+
+# Run with default configuration (emits structured JSON logs)
+./bin/brook
+
+# Run with a custom YAML configuration file
+./bin/brook --config path/to/config.yaml
+```
+
+### Test, Lint & Benchmarks
+
+```bash
+# Run go vet and verify gofmt formatting
+make lint
+
+# Run all unit, concurrency, property, and crash-recovery tests with -race
+make test
+
+# Fuzz the RecordBatch v2 decoder
+go test -fuzz=FuzzDecode -fuzztime=5s ./internal/batch
+
+# Run 1M-record storage engine append & sequential read benchmarks
+go test -run=^$ -bench=BenchmarkLog -benchmem -benchtime=3x ./internal/log
+```
+
+---
+
+## Storage Engine Highlights (Phase 1)
+
+- **Format:** 61-byte Kafka `RecordBatch v2` headers with Castagnoli CRC-32C (`hash/crc32`) covering `Attributes` through payload end, allowing `BaseOffset` and `PartitionLeaderEpoch` to be stamped in-place without rehashing.
+- **Segments & Sparse Indexing:** 20-digit zero-padded `.log` files (`64 MiB` default) paired with 8-byte `(relativeOffset, position)` `.index` files (`4 KiB` index interval).
+- **Checkpoints & Recovery:** Atomic temp-file + `fsync` + rename updates for `recovery-point-checkpoint`, `log-start-offset-checkpoint`, and `leader-epoch-checkpoint`. Startup recovery validates batch headers/CRCs, truncates torn or corrupt tails, and rebuilds missing or corrupt indexes.
+- **Durability Modes:** `os` (default), `interval` (periodic background `fsync`), and `always` (`fsync` per append).
+
+### Microbenchmark Snapshot (Storage Engine Only)
+
+Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1,000 records (64 B values):
+
+| Benchmark | Throughput | Rate |
+|---|---|---|
+| `BenchmarkLogAppend1M-8` | `538.25 MB/s` | `5,698,960 records/s` |
+| `BenchmarkLogRead1M-8` | `5,567.08 MB/s` | `104,944,183 records/s` |
+
+---
+
+## Documentation
+
+- **Architecture Decision Records:**
+  - [ADR 001: YAML Parser](docs/adr/001-yaml-parser.md)
+  - [ADR 002: RecordBatch v2 Layout and Log Engine Defaults](docs/adr/002-record-batch-and-log-defaults.md)
+- **Phase Reports:**
+  - [Phase 0: Foundations](docs/phases/phase-0.md)
+  - [Phase 1: Log Engine and Batch Codec](docs/phases/phase-1.md)
