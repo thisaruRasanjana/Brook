@@ -2,29 +2,33 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
+	"os/signal"
+	"syscall"
+	"time"
 
+	"github.com/brook/internal/broker"
 	"github.com/brook/internal/config"
+	"github.com/brook/internal/log"
+	"github.com/brook/internal/server"
 )
 
 var (
-	version   = "0.1.0-dev (phase-0)"
+	version   = "0.1.0-dev (phase-2)"
 	buildTime = "unknown"
 )
 
 func parseLogLevel(levelStr string) slog.Level {
-	switch strings.ToLower(strings.TrimSpace(levelStr)) {
-	case "debug":
+	switch levelStr {
+	case "debug", "DEBUG":
 		return slog.LevelDebug
-	case "info":
-		return slog.LevelInfo
-	case "warn", "warning":
+	case "warn", "WARN", "warning", "WARNING":
 		return slog.LevelWarn
-	case "error":
+	case "error", "ERROR":
 		return slog.LevelError
 	default:
 		return slog.LevelInfo
@@ -47,14 +51,75 @@ func main() {
 		os.Exit(1)
 	}
 
-	level := parseLogLevel(cfg.LogLevel)
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
-	logger := slog.New(handler)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: parseLogLevel(cfg.LogLevel),
+	}))
 	slog.SetDefault(logger)
 
-	slog.Info("starting brook",
+	logCfg := log.Config{
+		SegmentBytes:       cfg.SegmentBytes,
+		SegmentMs:          time.Duration(cfg.SegmentMs) * time.Millisecond,
+		IndexIntervalBytes: cfg.IndexIntervalBytes,
+		RetentionBytes:     cfg.RetentionBytes,
+		RetentionMs:        time.Duration(cfg.RetentionMs) * time.Millisecond,
+		MaxBatchBytes:      cfg.MaxBatchBytes,
+		SyncMode:           log.SyncMode(cfg.SyncMode),
+		SyncInterval:       time.Duration(cfg.SyncIntervalMs) * time.Millisecond,
+	}
+
+	b, err := broker.Open(broker.Config{
+		NodeID:            cfg.NodeID,
+		DataDir:           cfg.DataDir,
+		AdvertisedAddr:    cfg.AdvertisedAddr,
+		ListenAddr:        cfg.ListenAddr,
+		DefaultPartitions: cfg.DefaultPartitions,
+		LogConfig:         logCfg,
+	})
+	if err != nil {
+		logger.Error("failed to open broker", "err", err)
+		os.Exit(1)
+	}
+
+	srvCfg := server.DefaultConfig()
+	srvCfg.ListenAddr = cfg.ListenAddr
+	srvCfg.MaxFrameSize = cfg.MaxFrameSize
+	srv := server.New(srvCfg, b, logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Start(ctx)
+	}()
+
+	logger.Info("brook listening",
 		"version", version,
+		"build_time", buildTime,
 		"node_id", cfg.NodeID,
 		"listen", cfg.ListenAddr,
+		"data_dir", cfg.DataDir,
 	)
+
+	select {
+	case <-ctx.Done():
+		logger.Info("shutting down brook")
+	case err := <-errCh:
+		if err != nil {
+			logger.Error("server exited with error", "err", err)
+			_ = b.Close()
+			os.Exit(1)
+		}
+	}
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		logger.Warn("server shutdown incomplete", "err", err)
+	}
+	if err := b.Close(); err != nil {
+		logger.Error("broker close failed", "err", err)
+		os.Exit(1)
+	}
+	logger.Info("brook stopped")
 }
