@@ -4,7 +4,7 @@ A lightweight, Kafka-style distributed commit log written in Go.
 
 Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
 
-> **Current Status:** **Phase 1 complete** (foundations, `RecordBatch v2` codec, and segmented commit log storage engine). Networking, consumer groups, Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
+> **Current Status:** **Phase 2 complete** (single-node TCP broker, native wire protocol, long-poll fetch purgatory, `pkg/client`, and `brookctl` CLI). Consumer groups, metrics, Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
 
 ---
 
@@ -80,7 +80,7 @@ brook/
 |---|---|---|---|
 | **Phase 0** | Repo layout, Go module, YAML config, `slog`, `Makefile`, CI | Complete | [phase-0.md](docs/phases/phase-0.md) |
 | **Phase 1** | `RecordBatch v2` codec (`internal/batch`) & segmented log engine (`internal/log`) | Complete | [phase-1.md](docs/phases/phase-1.md) |
-| **Phase 2** | Native wire protocol, single-node TCP broker, `brookctl`, Go client | Planned | — |
+| **Phase 2** | Native wire protocol, single-node TCP broker, `brookctl`, Go client | Complete | [phase-2.md](docs/phases/phase-2.md) |
 | **Phase 3** | Consumer groups, `__consumer_offsets`, rebalancing, offset commits | Planned | — |
 | **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Planned | — |
 | **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Planned | — |

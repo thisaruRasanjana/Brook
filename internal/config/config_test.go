@@ -25,6 +25,15 @@ func TestDefaults(t *testing.T) {
 	if cfg.LogLevel != "info" {
 		t.Errorf("expected LogLevel 'info', got %q", cfg.LogLevel)
 	}
+	if cfg.MaxFrameSize != 16*1024*1024 {
+		t.Errorf("expected MaxFrameSize 16MiB, got %d", cfg.MaxFrameSize)
+	}
+	if cfg.SegmentBytes != 64*1024*1024 {
+		t.Errorf("expected SegmentBytes 64MiB, got %d", cfg.SegmentBytes)
+	}
+	if cfg.SyncMode != "os" {
+		t.Errorf("expected SyncMode 'os', got %q", cfg.SyncMode)
+	}
 }
 
 func TestLoadEmptyPath(t *testing.T) {
