@@ -13,12 +13,13 @@ import (
 
 	"github.com/brook/internal/broker"
 	"github.com/brook/internal/config"
+	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
 	"github.com/brook/internal/server"
 )
 
 var (
-	version   = "0.1.0-dev (phase-2)"
+	version   = "0.1.0-dev (phase-3)"
 	buildTime = "unknown"
 )
 
@@ -67,13 +68,19 @@ func main() {
 		SyncInterval:       time.Duration(cfg.SyncIntervalMs) * time.Millisecond,
 	}
 
+	groupCfg := group.DefaultConfig()
+	groupCfg.MinSessionTimeout = time.Duration(cfg.GroupMinSessionTimeoutMs) * time.Millisecond
+	groupCfg.MaxSessionTimeout = time.Duration(cfg.GroupMaxSessionTimeoutMs) * time.Millisecond
+
 	b, err := broker.Open(broker.Config{
-		NodeID:            cfg.NodeID,
-		DataDir:           cfg.DataDir,
-		AdvertisedAddr:    cfg.AdvertisedAddr,
-		ListenAddr:        cfg.ListenAddr,
-		DefaultPartitions: cfg.DefaultPartitions,
-		LogConfig:         logCfg,
+		NodeID:                 cfg.NodeID,
+		DataDir:                cfg.DataDir,
+		AdvertisedAddr:         cfg.AdvertisedAddr,
+		ListenAddr:             cfg.ListenAddr,
+		DefaultPartitions:      cfg.DefaultPartitions,
+		OffsetsTopicPartitions: cfg.OffsetsTopicPartitions,
+		LogConfig:              logCfg,
+		GroupConfig:            groupCfg,
 	})
 	if err != nil {
 		logger.Error("failed to open broker", "err", err)

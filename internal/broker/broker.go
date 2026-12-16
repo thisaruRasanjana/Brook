@@ -12,27 +12,32 @@ import (
 
 	"github.com/brook/internal/api"
 	"github.com/brook/internal/batch"
+	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
 )
 
 // Config configures a single Brook broker core.
 type Config struct {
-	NodeID            int32
-	DataDir           string
-	AdvertisedAddr    string
-	ListenAddr        string
-	DefaultPartitions int32
-	LogConfig         log.Config
+	NodeID                 int32
+	DataDir                string
+	AdvertisedAddr         string
+	ListenAddr             string
+	DefaultPartitions      int32
+	OffsetsTopicPartitions int32
+	LogConfig              log.Config
+	GroupConfig            group.Config
 }
 
 // DefaultConfig returns sensible defaults for a single-node broker.
 func DefaultConfig() Config {
 	return Config{
-		NodeID:            1,
-		DataDir:           "./data",
-		ListenAddr:        ":9092",
-		DefaultPartitions: 1,
-		LogConfig:         log.DefaultConfig(),
+		NodeID:                 1,
+		DataDir:                "./data",
+		ListenAddr:             ":9092",
+		DefaultPartitions:      1,
+		OffsetsTopicPartitions: 4,
+		LogConfig:              log.DefaultConfig(),
+		GroupConfig:            group.DefaultConfig(),
 	}
 }
 
@@ -47,10 +52,11 @@ type Broker struct {
 	advertisedHost string
 	advertisedPort int32
 
-	mu        sync.RWMutex
-	topics    map[string]*topicState
-	closed    bool
-	purgatory *purgatory
+	mu          sync.RWMutex
+	topics      map[string]*topicState
+	closed      bool
+	purgatory   *purgatory
+	coordinator *group.Coordinator
 }
 
 // Open initializes the broker from cfg.DataDir, recovering existing topics and partition logs.
@@ -63,6 +69,9 @@ func Open(cfg Config) (*Broker, error) {
 	}
 	if cfg.DefaultPartitions <= 0 {
 		cfg.DefaultPartitions = 1
+	}
+	if cfg.OffsetsTopicPartitions <= 0 {
+		cfg.OffsetsTopicPartitions = 4
 	}
 	if err := cfg.LogConfig.Validate(); err != nil {
 		return nil, err
@@ -101,6 +110,33 @@ func Open(cfg Config) (*Broker, error) {
 		}
 	}
 
+	if _, exists := b.topics[group.OffsetsTopicName]; !exists {
+		parts := make([]*log.Log, cfg.OffsetsTopicPartitions)
+		for pid := int32(0); pid < cfg.OffsetsTopicPartitions; pid++ {
+			partLog, err := log.Open(partitionDir(cfg.DataDir, group.OffsetsTopicName, pid), cfg.LogConfig)
+			if err != nil {
+				_ = b.Close()
+				return nil, fmt.Errorf("broker: open %s-%d: %w", group.OffsetsTopicName, pid, err)
+			}
+			parts[pid] = partLog
+		}
+		b.topics[group.OffsetsTopicName] = &topicState{
+			name:       group.OffsetsTopicName,
+			partitions: parts,
+		}
+		if err := b.persistManifestLocked(); err != nil {
+			_ = b.Close()
+			return nil, fmt.Errorf("broker: persist manifest for %s: %w", group.OffsetsTopicName, err)
+		}
+	}
+
+	coord, err := group.NewCoordinator(cfg.GroupConfig, b.topics[group.OffsetsTopicName].partitions)
+	if err != nil {
+		_ = b.Close()
+		return nil, fmt.Errorf("broker: init group coordinator: %w", err)
+	}
+	b.coordinator = coord
+
 	return b, nil
 }
 
@@ -113,11 +149,16 @@ func (b *Broker) Close() error {
 	}
 	b.closed = true
 	b.purgatory.close()
+	coord := b.coordinator
 	var allLogs []*log.Log
 	for _, t := range b.topics {
 		allLogs = append(allLogs, t.partitions...)
 	}
 	b.mu.Unlock()
+
+	if coord != nil {
+		_ = coord.Close()
+	}
 
 	var firstErr error
 	for _, pl := range allLogs {
@@ -131,7 +172,7 @@ func (b *Broker) Close() error {
 }
 
 // Handle dispatches a decoded protocol-agnostic request.
-func (b *Broker) Handle(ctx context.Context, _ api.RequestHeader, req api.Request) (api.Response, error) {
+func (b *Broker) Handle(ctx context.Context, hdr api.RequestHeader, req api.Request) (api.Response, error) {
 	switch r := req.(type) {
 	case *api.ApiVersionsRequest:
 		return b.handleApiVersions(), nil
@@ -145,8 +186,34 @@ func (b *Broker) Handle(ctx context.Context, _ api.RequestHeader, req api.Reques
 		return b.handleFetch(ctx, r)
 	case *api.ListOffsetsRequest:
 		return b.handleListOffsets(r), nil
+	case *api.FindCoordinatorRequest:
+		return b.handleFindCoordinator(r), nil
+	case *api.JoinGroupRequest:
+		return b.coordinator.JoinGroup(ctx, hdr.ClientID, r), nil
+	case *api.SyncGroupRequest:
+		return b.coordinator.SyncGroup(ctx, r), nil
+	case *api.HeartbeatRequest:
+		return b.coordinator.Heartbeat(r), nil
+	case *api.LeaveGroupRequest:
+		return b.coordinator.LeaveGroup(r), nil
+	case *api.OffsetCommitRequest:
+		return b.coordinator.OffsetCommit(r), nil
+	case *api.OffsetFetchRequest:
+		return b.coordinator.OffsetFetch(r), nil
 	default:
 		return nil, fmt.Errorf("broker: unsupported request type %T", req)
+	}
+}
+
+func (b *Broker) handleFindCoordinator(req *api.FindCoordinatorRequest) *api.FindCoordinatorResponse {
+	if req.Key == "" {
+		return &api.FindCoordinatorResponse{ErrorCode: api.ErrInvalidGroupID}
+	}
+	return &api.FindCoordinatorResponse{
+		ErrorCode: api.ErrNone,
+		NodeID:    b.cfg.NodeID,
+		Host:      b.advertisedHost,
+		Port:      b.advertisedPort,
 	}
 }
 
@@ -158,6 +225,13 @@ func (b *Broker) handleApiVersions() *api.ApiVersionsResponse {
 			{APIKey: api.APIFetch, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIListOffsets, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIMetadata, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIOffsetCommit, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIOffsetFetch, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIFindCoordinator, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIJoinGroup, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIHeartbeat, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APILeaveGroup, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APISyncGroup, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIApiVersions, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APICreateTopics, MinVersion: 0, MaxVersion: 0},
 		},
@@ -261,6 +335,9 @@ func (b *Broker) handleMetadata(req *api.MetadataRequest) *api.MetadataResponse 
 	if len(req.Topics) == 0 {
 		names = make([]string, 0, len(b.topics))
 		for name := range b.topics {
+			if name == group.OffsetsTopicName {
+				continue
+			}
 			names = append(names, name)
 		}
 		sort.Strings(names)

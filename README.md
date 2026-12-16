@@ -4,7 +4,7 @@ A lightweight, Kafka-style distributed commit log written in Go.
 
 Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
 
-> **Current Status:** **Phase 2 complete** (single-node TCP broker, native wire protocol, long-poll fetch purgatory, `pkg/client`, and `brookctl` CLI). Consumer groups, metrics, Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
+> **Current Status:** **Phase 3 complete** (single-node TCP broker, native wire protocol, long-poll fetch purgatory, consumer groups with `__consumer_offsets`, `pkg/client`, and `brookctl` CLI). Metrics, Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
 
 ---
 
@@ -48,27 +48,27 @@ Brook is built from the ground up with a focus on clean internal boundaries, low
 brook/
   cmd/
     brook/             Broker daemon entrypoint
-    brookctl/          CLI client (stub)
+    brookctl/          CLI client (create-topic, list-topics, produce, consume)
     brookbench/        Load generator (stub)
   internal/
     batch/             Kafka RecordBatch v2 encode, decode, CRC-32C, stamping
     log/               Segmented commit log, sparse .index, checkpoints, recovery, retention
     config/            YAML configuration loader and defaults
-    api/               Protocol-agnostic request/response structs (stub)
-    wire/native/       Native wire protocol codec (stub)
+    api/               Protocol-agnostic request/response structs and error codes
+    wire/native/       Native wire protocol codec and FileRange streaming
     wire/kafka/        Kafka wire protocol codec (stub)
-    server/            TCP transport listener (stub)
-    broker/            Partition manager, produce/fetch, purgatory (stub)
-    group/             Consumer group coordinator (stub)
+    server/            TCP transport listener and ordered request dispatch
+    broker/            Partition manager, produce/fetch, purgatory
+    group/             Consumer group coordinator, __consumer_offsets, assignors
     raft/              Raft consensus for metadata (stub)
     controller/        Metadata state machine (stub)
     replication/       Follower fetchers, ISR, high watermark (stub)
     metrics/           Prometheus instrumentation (stub)
-  pkg/client/          Public Go client library (stub)
+  pkg/client/          Public Go client library (Client, Producer, Consumer, GroupConsumer)
   docs/
     adr/               Architecture Decision Records
     phases/            Per-phase implementation & verification reports
-  test/                End-to-end & chaos tests (planned)
+  test/                End-to-end integration tests (chaos tests planned)
   bench/               Benchmark scripts & results (planned)
 ```
 
@@ -81,7 +81,7 @@ brook/
 | **Phase 0** | Repo layout, Go module, YAML config, `slog`, `Makefile`, CI | Complete | [phase-0.md](docs/phases/phase-0.md) |
 | **Phase 1** | `RecordBatch v2` codec (`internal/batch`) & segmented log engine (`internal/log`) | Complete | [phase-1.md](docs/phases/phase-1.md) |
 | **Phase 2** | Native wire protocol, single-node TCP broker, `brookctl`, Go client | Complete | [phase-2.md](docs/phases/phase-2.md) |
-| **Phase 3** | Consumer groups, `__consumer_offsets`, rebalancing, offset commits | Planned | — |
+| **Phase 3** | Consumer groups, `__consumer_offsets`, rebalancing, offset commits | Complete | [phase-3.md](docs/phases/phase-3.md) |
 | **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Planned | — |
 | **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Planned | — |
 | **Phase 6** | Partition replication, ISR tracking, high watermark, `acks=all` | Planned | — |
@@ -155,6 +155,9 @@ Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1
 - **Architecture Decision Records:**
   - [ADR 001: YAML Parser](docs/adr/001-yaml-parser.md)
   - [ADR 002: RecordBatch v2 Layout and Log Engine Defaults](docs/adr/002-record-batch-and-log-defaults.md)
+  - [ADR 003: Native Wire Protocol and File-Range Streaming](docs/adr/003-native-wire-protocol.md)
 - **Phase Reports:**
   - [Phase 0: Foundations](docs/phases/phase-0.md)
   - [Phase 1: Log Engine and Batch Codec](docs/phases/phase-1.md)
+  - [Phase 2: Native Protocol and Single-Node Broker](docs/phases/phase-2.md)
+  - [Phase 3: Consumer Groups and Committed Offsets](docs/phases/phase-3.md)

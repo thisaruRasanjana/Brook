@@ -34,6 +34,9 @@ func TestDefaults(t *testing.T) {
 	if cfg.SyncMode != "os" {
 		t.Errorf("expected SyncMode 'os', got %q", cfg.SyncMode)
 	}
+	if cfg.OffsetsTopicPartitions != 4 {
+		t.Errorf("expected OffsetsTopicPartitions 4, got %d", cfg.OffsetsTopicPartitions)
+	}
 }
 
 func TestLoadEmptyPath(t *testing.T) {

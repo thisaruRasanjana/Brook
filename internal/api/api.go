@@ -10,12 +10,19 @@ import (
 type APIKey int16
 
 const (
-	APIProduce      APIKey = 0
-	APIFetch        APIKey = 1
-	APIListOffsets  APIKey = 2
-	APIMetadata     APIKey = 3
-	APIApiVersions  APIKey = 18
-	APICreateTopics APIKey = 19
+	APIProduce         APIKey = 0
+	APIFetch           APIKey = 1
+	APIListOffsets     APIKey = 2
+	APIMetadata        APIKey = 3
+	APIOffsetCommit    APIKey = 8
+	APIOffsetFetch     APIKey = 9
+	APIFindCoordinator APIKey = 10
+	APIJoinGroup       APIKey = 11
+	APIHeartbeat       APIKey = 12
+	APILeaveGroup      APIKey = 13
+	APISyncGroup       APIKey = 14
+	APIApiVersions     APIKey = 18
+	APICreateTopics    APIKey = 19
 )
 
 // String returns the canonical name of the API key.
@@ -29,6 +36,20 @@ func (k APIKey) String() string {
 		return "ListOffsets"
 	case APIMetadata:
 		return "Metadata"
+	case APIOffsetCommit:
+		return "OffsetCommit"
+	case APIOffsetFetch:
+		return "OffsetFetch"
+	case APIFindCoordinator:
+		return "FindCoordinator"
+	case APIJoinGroup:
+		return "JoinGroup"
+	case APIHeartbeat:
+		return "Heartbeat"
+	case APILeaveGroup:
+		return "LeaveGroup"
+	case APISyncGroup:
+		return "SyncGroup"
 	case APIApiVersions:
 		return "ApiVersions"
 	case APICreateTopics:
@@ -302,3 +323,203 @@ type ListOffsetsResponse struct {
 }
 
 func (*ListOffsetsResponse) APIKey() APIKey { return APIListOffsets }
+
+// --- FindCoordinator ---
+
+// FindCoordinatorRequest locates the broker coordinating a consumer group.
+type FindCoordinatorRequest struct {
+	Key string
+}
+
+func (*FindCoordinatorRequest) APIKey() APIKey { return APIFindCoordinator }
+
+// FindCoordinatorResponse identifies the coordinator broker endpoint.
+type FindCoordinatorResponse struct {
+	ErrorCode ErrorCode
+	NodeID    int32
+	Host      string
+	Port      int32
+}
+
+func (*FindCoordinatorResponse) APIKey() APIKey { return APIFindCoordinator }
+
+// --- JoinGroup ---
+
+// GroupProtocol pairs a protocol/assignor name with serialized subscription metadata.
+type GroupProtocol struct {
+	Name     string
+	Metadata []byte
+}
+
+// JoinGroupRequest joins or rejoins a consumer group.
+type JoinGroupRequest struct {
+	GroupID            string
+	SessionTimeoutMs   int32
+	RebalanceTimeoutMs int32
+	MemberID           string
+	ProtocolType       string
+	Protocols          []GroupProtocol
+}
+
+func (*JoinGroupRequest) APIKey() APIKey { return APIJoinGroup }
+
+// JoinedMember describes a member returned to the group leader in JoinGroupResponse.
+type JoinedMember struct {
+	MemberID string
+	Metadata []byte
+}
+
+// JoinGroupResponse returns the new generation, leader, and member list (for the leader).
+type JoinGroupResponse struct {
+	ErrorCode    ErrorCode
+	GenerationID int32
+	ProtocolName string
+	LeaderID     string
+	MemberID     string
+	Members      []JoinedMember
+}
+
+func (*JoinGroupResponse) APIKey() APIKey { return APIJoinGroup }
+
+// --- SyncGroup ---
+
+// GroupAssignment pairs a member ID with its serialized partition assignment.
+type GroupAssignment struct {
+	MemberID   string
+	Assignment []byte
+}
+
+// SyncGroupRequest distributes assignments (from leader) or awaits assignment (followers).
+type SyncGroupRequest struct {
+	GroupID      string
+	GenerationID int32
+	MemberID     string
+	Assignments  []GroupAssignment
+}
+
+func (*SyncGroupRequest) APIKey() APIKey { return APISyncGroup }
+
+// SyncGroupResponse delivers a member's partition assignment.
+type SyncGroupResponse struct {
+	ErrorCode  ErrorCode
+	Assignment []byte
+}
+
+func (*SyncGroupResponse) APIKey() APIKey { return APISyncGroup }
+
+// --- Heartbeat ---
+
+// HeartbeatRequest keeps a consumer group member's session alive.
+type HeartbeatRequest struct {
+	GroupID      string
+	GenerationID int32
+	MemberID     string
+}
+
+func (*HeartbeatRequest) APIKey() APIKey { return APIHeartbeat }
+
+// HeartbeatResponse reports group liveness or rebalance signals.
+type HeartbeatResponse struct {
+	ErrorCode ErrorCode
+}
+
+func (*HeartbeatResponse) APIKey() APIKey { return APIHeartbeat }
+
+// --- LeaveGroup ---
+
+// LeaveGroupRequest removes a member cleanly from a consumer group.
+type LeaveGroupRequest struct {
+	GroupID  string
+	MemberID string
+}
+
+func (*LeaveGroupRequest) APIKey() APIKey { return APILeaveGroup }
+
+// LeaveGroupResponse reports whether the member left cleanly.
+type LeaveGroupResponse struct {
+	ErrorCode ErrorCode
+}
+
+func (*LeaveGroupResponse) APIKey() APIKey { return APILeaveGroup }
+
+// --- OffsetCommit ---
+
+// OffsetCommitPartition records one committed offset for a partition.
+type OffsetCommitPartition struct {
+	Partition int32
+	Offset    int64
+	Metadata  string
+}
+
+// OffsetCommitTopic groups committed partition offsets for a topic.
+type OffsetCommitTopic struct {
+	Topic      string
+	Partitions []OffsetCommitPartition
+}
+
+// OffsetCommitRequest commits offsets for a consumer group.
+type OffsetCommitRequest struct {
+	GroupID      string
+	GenerationID int32
+	MemberID     string
+	Topics       []OffsetCommitTopic
+}
+
+func (*OffsetCommitRequest) APIKey() APIKey { return APIOffsetCommit }
+
+// OffsetCommitPartitionResult reports commit status for one partition.
+type OffsetCommitPartitionResult struct {
+	Partition int32
+	ErrorCode ErrorCode
+}
+
+// OffsetCommitTopicResult groups commit results for a topic.
+type OffsetCommitTopicResult struct {
+	Topic      string
+	Partitions []OffsetCommitPartitionResult
+}
+
+// OffsetCommitResponse returns per-partition commit statuses.
+type OffsetCommitResponse struct {
+	Topics []OffsetCommitTopicResult
+}
+
+func (*OffsetCommitResponse) APIKey() APIKey { return APIOffsetCommit }
+
+// --- OffsetFetch ---
+
+// OffsetFetchTopic specifies partitions whose committed offsets should be fetched.
+type OffsetFetchTopic struct {
+	Topic      string
+	Partitions []int32
+}
+
+// OffsetFetchRequest queries committed offsets for a consumer group.
+type OffsetFetchRequest struct {
+	GroupID string
+	Topics  []OffsetFetchTopic
+}
+
+func (*OffsetFetchRequest) APIKey() APIKey { return APIOffsetFetch }
+
+// OffsetFetchPartitionResult returns the committed offset (-1 if none) for a partition.
+type OffsetFetchPartitionResult struct {
+	Partition int32
+	Offset    int64
+	Metadata  string
+	ErrorCode ErrorCode
+}
+
+// OffsetFetchTopicResult groups fetched offsets for a topic.
+type OffsetFetchTopicResult struct {
+	Topic      string
+	Partitions []OffsetFetchPartitionResult
+}
+
+// OffsetFetchResponse returns committed offsets per topic-partition.
+type OffsetFetchResponse struct {
+	ErrorCode ErrorCode
+	Topics    []OffsetFetchTopicResult
+}
+
+func (*OffsetFetchResponse) APIKey() APIKey { return APIOffsetFetch }
