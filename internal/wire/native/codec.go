@@ -19,7 +19,10 @@ func SupportedVersion(key api.APIKey, version int16) bool {
 		return false
 	}
 	switch key {
-	case api.APIProduce, api.APIFetch, api.APIListOffsets, api.APIMetadata, api.APIApiVersions, api.APICreateTopics:
+	case api.APIProduce, api.APIFetch, api.APIListOffsets, api.APIMetadata,
+		api.APIOffsetCommit, api.APIOffsetFetch, api.APIFindCoordinator,
+		api.APIJoinGroup, api.APIHeartbeat, api.APILeaveGroup, api.APISyncGroup,
+		api.APIApiVersions, api.APICreateTopics:
 		return true
 	default:
 		return false
@@ -73,6 +76,20 @@ func DecodeRequest(frame []byte) (api.RequestHeader, api.Request, error) {
 		req, err = decodeFetchRequest(&r)
 	case api.APIListOffsets:
 		req, err = decodeListOffsetsRequest(&r)
+	case api.APIFindCoordinator:
+		req, err = decodeFindCoordinatorRequest(&r)
+	case api.APIJoinGroup:
+		req, err = decodeJoinGroupRequest(&r)
+	case api.APISyncGroup:
+		req, err = decodeSyncGroupRequest(&r)
+	case api.APIHeartbeat:
+		req, err = decodeHeartbeatRequest(&r)
+	case api.APILeaveGroup:
+		req, err = decodeLeaveGroupRequest(&r)
+	case api.APIOffsetCommit:
+		req, err = decodeOffsetCommitRequest(&r)
+	case api.APIOffsetFetch:
+		req, err = decodeOffsetFetchRequest(&r)
 	default:
 		return hdr, nil, fmt.Errorf("%w: key=%d", ErrUnsupportedAPI, hdr.APIKey)
 	}
@@ -144,6 +161,59 @@ func EncodeRequest(hdr api.RequestHeader, req api.Request) ([]byte, error) {
 			for _, p := range t.Partitions {
 				w.writeInt32(p.Partition)
 				w.writeInt64(p.Timestamp)
+			}
+		}
+	case *api.FindCoordinatorRequest:
+		w.writeString(r.Key)
+	case *api.JoinGroupRequest:
+		w.writeString(r.GroupID)
+		w.writeInt32(r.SessionTimeoutMs)
+		w.writeInt32(r.RebalanceTimeoutMs)
+		w.writeString(r.MemberID)
+		w.writeString(r.ProtocolType)
+		w.writeInt32(int32(len(r.Protocols)))
+		for _, p := range r.Protocols {
+			w.writeString(p.Name)
+			w.writeBytes(p.Metadata)
+		}
+	case *api.SyncGroupRequest:
+		w.writeString(r.GroupID)
+		w.writeInt32(r.GenerationID)
+		w.writeString(r.MemberID)
+		w.writeInt32(int32(len(r.Assignments)))
+		for _, a := range r.Assignments {
+			w.writeString(a.MemberID)
+			w.writeBytes(a.Assignment)
+		}
+	case *api.HeartbeatRequest:
+		w.writeString(r.GroupID)
+		w.writeInt32(r.GenerationID)
+		w.writeString(r.MemberID)
+	case *api.LeaveGroupRequest:
+		w.writeString(r.GroupID)
+		w.writeString(r.MemberID)
+	case *api.OffsetCommitRequest:
+		w.writeString(r.GroupID)
+		w.writeInt32(r.GenerationID)
+		w.writeString(r.MemberID)
+		w.writeInt32(int32(len(r.Topics)))
+		for _, t := range r.Topics {
+			w.writeString(t.Topic)
+			w.writeInt32(int32(len(t.Partitions)))
+			for _, p := range t.Partitions {
+				w.writeInt32(p.Partition)
+				w.writeInt64(p.Offset)
+				w.writeNullableString(p.Metadata)
+			}
+		}
+	case *api.OffsetFetchRequest:
+		w.writeString(r.GroupID)
+		w.writeInt32(int32(len(r.Topics)))
+		for _, t := range r.Topics {
+			w.writeString(t.Topic)
+			w.writeInt32(int32(len(t.Partitions)))
+			for _, pid := range t.Partitions {
+				w.writeInt32(pid)
 			}
 		}
 	default:
@@ -225,6 +295,52 @@ func WriteResponse(dst io.Writer, correlationID int32, resp api.Response) error 
 				w.writeInt16(int16(p.ErrorCode))
 				w.writeInt64(p.Timestamp)
 				w.writeInt64(p.Offset)
+			}
+		}
+	case *api.FindCoordinatorResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeInt32(r.NodeID)
+		w.writeString(r.Host)
+		w.writeInt32(r.Port)
+	case *api.JoinGroupResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeInt32(r.GenerationID)
+		w.writeString(r.ProtocolName)
+		w.writeString(r.LeaderID)
+		w.writeString(r.MemberID)
+		w.writeInt32(int32(len(r.Members)))
+		for _, m := range r.Members {
+			w.writeString(m.MemberID)
+			w.writeBytes(m.Metadata)
+		}
+	case *api.SyncGroupResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeBytes(r.Assignment)
+	case *api.HeartbeatResponse:
+		w.writeInt16(int16(r.ErrorCode))
+	case *api.LeaveGroupResponse:
+		w.writeInt16(int16(r.ErrorCode))
+	case *api.OffsetCommitResponse:
+		w.writeInt32(int32(len(r.Topics)))
+		for _, t := range r.Topics {
+			w.writeString(t.Topic)
+			w.writeInt32(int32(len(t.Partitions)))
+			for _, p := range t.Partitions {
+				w.writeInt32(p.Partition)
+				w.writeInt16(int16(p.ErrorCode))
+			}
+		}
+	case *api.OffsetFetchResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeInt32(int32(len(r.Topics)))
+		for _, t := range r.Topics {
+			w.writeString(t.Topic)
+			w.writeInt32(int32(len(t.Partitions)))
+			for _, p := range t.Partitions {
+				w.writeInt32(p.Partition)
+				w.writeInt64(p.Offset)
+				w.writeNullableString(p.Metadata)
+				w.writeInt16(int16(p.ErrorCode))
 			}
 		}
 	default:
@@ -356,6 +472,20 @@ func DecodeResponse(apiKey api.APIKey, frame []byte) (int32, api.Response, error
 		resp, err = decodeFetchResponse(&r)
 	case api.APIListOffsets:
 		resp, err = decodeListOffsetsResponse(&r)
+	case api.APIFindCoordinator:
+		resp, err = decodeFindCoordinatorResponse(&r)
+	case api.APIJoinGroup:
+		resp, err = decodeJoinGroupResponse(&r)
+	case api.APISyncGroup:
+		resp, err = decodeSyncGroupResponse(&r)
+	case api.APIHeartbeat:
+		resp, err = decodeHeartbeatResponse(&r)
+	case api.APILeaveGroup:
+		resp, err = decodeLeaveGroupResponse(&r)
+	case api.APIOffsetCommit:
+		resp, err = decodeOffsetCommitResponse(&r)
+	case api.APIOffsetFetch:
+		resp, err = decodeOffsetFetchResponse(&r)
 	default:
 		return corrID, nil, fmt.Errorf("%w: unknown APIKey %d", ErrUnsupportedAPI, apiKey)
 	}
@@ -812,6 +942,392 @@ func decodeListOffsetsResponse(r *byteReader) (*api.ListOffsetsResponse, error) 
 		topics[i] = api.ListOffsetsTopicResult{Topic: topic, Partitions: parts}
 	}
 	return &api.ListOffsetsResponse{Topics: topics}, nil
+}
+
+func decodeFindCoordinatorRequest(r *byteReader) (*api.FindCoordinatorRequest, error) {
+	key, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	return &api.FindCoordinatorRequest{Key: key}, nil
+}
+
+func decodeFindCoordinatorResponse(r *byteReader) (*api.FindCoordinatorResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	nodeID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	host, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	port, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	return &api.FindCoordinatorResponse{
+		ErrorCode: api.ErrorCode(code),
+		NodeID:    nodeID,
+		Host:      host,
+		Port:      port,
+	}, nil
+}
+
+func decodeJoinGroupRequest(r *byteReader) (*api.JoinGroupRequest, error) {
+	groupID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	sessTimeout, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	rebalTimeout, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	memberID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	protoType, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	pCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	protos := make([]api.GroupProtocol, pCount)
+	for i := 0; i < pCount; i++ {
+		name, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		meta, err := r.readBytes()
+		if err != nil {
+			return nil, err
+		}
+		protos[i] = api.GroupProtocol{Name: name, Metadata: meta}
+	}
+	return &api.JoinGroupRequest{
+		GroupID:            groupID,
+		SessionTimeoutMs:   sessTimeout,
+		RebalanceTimeoutMs: rebalTimeout,
+		MemberID:           memberID,
+		ProtocolType:       protoType,
+		Protocols:          protos,
+	}, nil
+}
+
+func decodeJoinGroupResponse(r *byteReader) (*api.JoinGroupResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	genID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	protoName, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	leaderID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	memberID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	mCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	members := make([]api.JoinedMember, mCount)
+	for i := 0; i < mCount; i++ {
+		id, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		meta, err := r.readBytes()
+		if err != nil {
+			return nil, err
+		}
+		members[i] = api.JoinedMember{MemberID: id, Metadata: meta}
+	}
+	return &api.JoinGroupResponse{
+		ErrorCode:    api.ErrorCode(code),
+		GenerationID: genID,
+		ProtocolName: protoName,
+		LeaderID:     leaderID,
+		MemberID:     memberID,
+		Members:      members,
+	}, nil
+}
+
+func decodeSyncGroupRequest(r *byteReader) (*api.SyncGroupRequest, error) {
+	groupID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	genID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	memberID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	aCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	assigns := make([]api.GroupAssignment, aCount)
+	for i := 0; i < aCount; i++ {
+		id, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		data, err := r.readBytes()
+		if err != nil {
+			return nil, err
+		}
+		assigns[i] = api.GroupAssignment{MemberID: id, Assignment: data}
+	}
+	return &api.SyncGroupRequest{
+		GroupID:      groupID,
+		GenerationID: genID,
+		MemberID:     memberID,
+		Assignments:  assigns,
+	}, nil
+}
+
+func decodeSyncGroupResponse(r *byteReader) (*api.SyncGroupResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	assign, err := r.readBytes()
+	if err != nil {
+		return nil, err
+	}
+	return &api.SyncGroupResponse{ErrorCode: api.ErrorCode(code), Assignment: assign}, nil
+}
+
+func decodeHeartbeatRequest(r *byteReader) (*api.HeartbeatRequest, error) {
+	groupID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	genID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	memberID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	return &api.HeartbeatRequest{GroupID: groupID, GenerationID: genID, MemberID: memberID}, nil
+}
+
+func decodeHeartbeatResponse(r *byteReader) (*api.HeartbeatResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	return &api.HeartbeatResponse{ErrorCode: api.ErrorCode(code)}, nil
+}
+
+func decodeLeaveGroupRequest(r *byteReader) (*api.LeaveGroupRequest, error) {
+	groupID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	memberID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	return &api.LeaveGroupRequest{GroupID: groupID, MemberID: memberID}, nil
+}
+
+func decodeLeaveGroupResponse(r *byteReader) (*api.LeaveGroupResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	return &api.LeaveGroupResponse{ErrorCode: api.ErrorCode(code)}, nil
+}
+
+func decodeOffsetCommitRequest(r *byteReader) (*api.OffsetCommitRequest, error) {
+	groupID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	genID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	memberID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	tCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]api.OffsetCommitTopic, tCount)
+	for i := 0; i < tCount; i++ {
+		topic, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		pCount, err := r.readArrayLen(14)
+		if err != nil {
+			return nil, err
+		}
+		parts := make([]api.OffsetCommitPartition, pCount)
+		for j := 0; j < pCount; j++ {
+			pid, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			off, err := r.readInt64Err()
+			if err != nil {
+				return nil, err
+			}
+			meta, err := r.readNullableString()
+			if err != nil {
+				return nil, err
+			}
+			parts[j] = api.OffsetCommitPartition{Partition: pid, Offset: off, Metadata: meta}
+		}
+		topics[i] = api.OffsetCommitTopic{Topic: topic, Partitions: parts}
+	}
+	return &api.OffsetCommitRequest{
+		GroupID:      groupID,
+		GenerationID: genID,
+		MemberID:     memberID,
+		Topics:       topics,
+	}, nil
+}
+
+func decodeOffsetCommitResponse(r *byteReader) (*api.OffsetCommitResponse, error) {
+	tCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]api.OffsetCommitTopicResult, tCount)
+	for i := 0; i < tCount; i++ {
+		topic, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		pCount, err := r.readArrayLen(6)
+		if err != nil {
+			return nil, err
+		}
+		parts := make([]api.OffsetCommitPartitionResult, pCount)
+		for j := 0; j < pCount; j++ {
+			pid, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			code, err := r.readInt16Err()
+			if err != nil {
+				return nil, err
+			}
+			parts[j] = api.OffsetCommitPartitionResult{Partition: pid, ErrorCode: api.ErrorCode(code)}
+		}
+		topics[i] = api.OffsetCommitTopicResult{Topic: topic, Partitions: parts}
+	}
+	return &api.OffsetCommitResponse{Topics: topics}, nil
+}
+
+func decodeOffsetFetchRequest(r *byteReader) (*api.OffsetFetchRequest, error) {
+	groupID, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	tCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]api.OffsetFetchTopic, tCount)
+	for i := 0; i < tCount; i++ {
+		topic, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		pCount, err := r.readArrayLen(4)
+		if err != nil {
+			return nil, err
+		}
+		parts := make([]int32, pCount)
+		for j := 0; j < pCount; j++ {
+			pid, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			parts[j] = pid
+		}
+		topics[i] = api.OffsetFetchTopic{Topic: topic, Partitions: parts}
+	}
+	return &api.OffsetFetchRequest{GroupID: groupID, Topics: topics}, nil
+}
+
+func decodeOffsetFetchResponse(r *byteReader) (*api.OffsetFetchResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	tCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]api.OffsetFetchTopicResult, tCount)
+	for i := 0; i < tCount; i++ {
+		topic, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		pCount, err := r.readArrayLen(16)
+		if err != nil {
+			return nil, err
+		}
+		parts := make([]api.OffsetFetchPartitionResult, pCount)
+		for j := 0; j < pCount; j++ {
+			pid, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			off, err := r.readInt64Err()
+			if err != nil {
+				return nil, err
+			}
+			meta, err := r.readNullableString()
+			if err != nil {
+				return nil, err
+			}
+			pCode, err := r.readInt16Err()
+			if err != nil {
+				return nil, err
+			}
+			parts[j] = api.OffsetFetchPartitionResult{
+				Partition: pid,
+				Offset:    off,
+				Metadata:  meta,
+				ErrorCode: api.ErrorCode(pCode),
+			}
+		}
+		topics[i] = api.OffsetFetchTopicResult{Topic: topic, Partitions: parts}
+	}
+	return &api.OffsetFetchResponse{ErrorCode: api.ErrorCode(code), Topics: topics}, nil
 }
 
 // --- low-level bounds-checked byte reader/writer ---

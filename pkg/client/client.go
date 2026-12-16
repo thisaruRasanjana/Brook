@@ -134,6 +134,12 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 	}, nil
 }
 
+func (c *Client) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
 // Close closes the underlying TCP connection.
 func (c *Client) Close() error {
 	c.mu.Lock()
@@ -396,6 +402,9 @@ func (c *Client) do(ctx context.Context, extraWait time.Duration, req api.Reques
 	defer stopCancel()
 
 	if err := native.WriteFrame(c.conn, payload); err != nil {
+		// Stream may be partially written; close to prevent framing desync.
+		c.closed = true
+		_ = c.conn.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -404,6 +413,9 @@ func (c *Client) do(ctx context.Context, extraWait time.Duration, req api.Reques
 
 	frame, err := native.ReadFrame(c.conn, c.maxFrameSize)
 	if err != nil {
+		// In-flight response may still arrive on the socket; close to prevent framing desync.
+		c.closed = true
+		_ = c.conn.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

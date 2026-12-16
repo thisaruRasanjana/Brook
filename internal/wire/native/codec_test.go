@@ -89,6 +89,68 @@ func TestRequestRoundTripAllAPIs(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "FindCoordinator",
+			hdr:  api.RequestHeader{APIKey: api.APIFindCoordinator, APIVersion: 0, CorrelationID: 7, ClientID: "cons"},
+			req:  &api.FindCoordinatorRequest{Key: "grp-1"},
+		},
+		{
+			name: "JoinGroup",
+			hdr:  api.RequestHeader{APIKey: api.APIJoinGroup, APIVersion: 0, CorrelationID: 8, ClientID: "cons"},
+			req: &api.JoinGroupRequest{
+				GroupID:            "grp-1",
+				SessionTimeoutMs:   6000,
+				RebalanceTimeoutMs: 10000,
+				MemberID:           "m-1",
+				ProtocolType:       "consumer",
+				Protocols: []api.GroupProtocol{
+					{Name: "range", Metadata: []byte{1, 2, 3}},
+					{Name: "roundrobin", Metadata: []byte{4, 5}},
+				},
+			},
+		},
+		{
+			name: "SyncGroup",
+			hdr:  api.RequestHeader{APIKey: api.APISyncGroup, APIVersion: 0, CorrelationID: 9, ClientID: "cons"},
+			req: &api.SyncGroupRequest{
+				GroupID:      "grp-1",
+				GenerationID: 2,
+				MemberID:     "m-1",
+				Assignments: []api.GroupAssignment{
+					{MemberID: "m-1", Assignment: []byte{10, 20}},
+				},
+			},
+		},
+		{
+			name: "Heartbeat",
+			hdr:  api.RequestHeader{APIKey: api.APIHeartbeat, APIVersion: 0, CorrelationID: 10, ClientID: "cons"},
+			req:  &api.HeartbeatRequest{GroupID: "grp-1", GenerationID: 2, MemberID: "m-1"},
+		},
+		{
+			name: "LeaveGroup",
+			hdr:  api.RequestHeader{APIKey: api.APILeaveGroup, APIVersion: 0, CorrelationID: 11, ClientID: "cons"},
+			req:  &api.LeaveGroupRequest{GroupID: "grp-1", MemberID: "m-1"},
+		},
+		{
+			name: "OffsetCommit",
+			hdr:  api.RequestHeader{APIKey: api.APIOffsetCommit, APIVersion: 0, CorrelationID: 12, ClientID: "cons"},
+			req: &api.OffsetCommitRequest{
+				GroupID:      "grp-1",
+				GenerationID: 2,
+				MemberID:     "m-1",
+				Topics: []api.OffsetCommitTopic{
+					{Topic: "events", Partitions: []api.OffsetCommitPartition{{Partition: 0, Offset: 42, Metadata: "ok"}}},
+				},
+			},
+		},
+		{
+			name: "OffsetFetch",
+			hdr:  api.RequestHeader{APIKey: api.APIOffsetFetch, APIVersion: 0, CorrelationID: 13, ClientID: "cons"},
+			req: &api.OffsetFetchRequest{
+				GroupID: "grp-1",
+				Topics:  []api.OffsetFetchTopic{{Topic: "events", Partitions: []int32{0, 1}}},
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -227,6 +289,60 @@ func TestResponseRoundTripAllAPIs(t *testing.T) {
 			resp: &api.ListOffsetsResponse{
 				Topics: []api.ListOffsetsTopicResult{
 					{Topic: "events", Partitions: []api.ListOffsetsPartitionResult{{Partition: 0, ErrorCode: api.ErrNone, Timestamp: -1, Offset: 100}}},
+				},
+			},
+		},
+		{
+			name:   "FindCoordinator",
+			corrID: 18,
+			resp:   &api.FindCoordinatorResponse{ErrorCode: api.ErrNone, NodeID: 1, Host: "127.0.0.1", Port: 9092},
+		},
+		{
+			name:   "JoinGroup",
+			corrID: 19,
+			resp: &api.JoinGroupResponse{
+				ErrorCode:    api.ErrNone,
+				GenerationID: 3,
+				ProtocolName: "range",
+				LeaderID:     "m-1",
+				MemberID:     "m-1",
+				Members:      []api.JoinedMember{{MemberID: "m-1", Metadata: []byte{1, 2}}},
+			},
+		},
+		{
+			name:   "SyncGroup",
+			corrID: 20,
+			resp:   &api.SyncGroupResponse{ErrorCode: api.ErrNone, Assignment: []byte{9, 8, 7}},
+		},
+		{
+			name:   "Heartbeat",
+			corrID: 21,
+			resp:   &api.HeartbeatResponse{ErrorCode: api.ErrRebalanceInProgress},
+		},
+		{
+			name:   "LeaveGroup",
+			corrID: 22,
+			resp:   &api.LeaveGroupResponse{ErrorCode: api.ErrNone},
+		},
+		{
+			name:   "OffsetCommit",
+			corrID: 23,
+			resp: &api.OffsetCommitResponse{
+				Topics: []api.OffsetCommitTopicResult{
+					{Topic: "events", Partitions: []api.OffsetCommitPartitionResult{{Partition: 0, ErrorCode: api.ErrNone}}},
+				},
+			},
+		},
+		{
+			name:   "OffsetFetch",
+			corrID: 24,
+			resp: &api.OffsetFetchResponse{
+				ErrorCode: api.ErrNone,
+				Topics: []api.OffsetFetchTopicResult{
+					{Topic: "events", Partitions: []api.OffsetFetchPartitionResult{
+						{Partition: 0, Offset: 42, Metadata: "ok", ErrorCode: api.ErrNone},
+						{Partition: 1, Offset: -1, Metadata: "", ErrorCode: api.ErrNone},
+					}},
 				},
 			},
 		},

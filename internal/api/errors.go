@@ -6,19 +6,27 @@ import "fmt"
 type ErrorCode int16
 
 const (
-	ErrUnknownServerError      ErrorCode = -1
-	ErrNone                    ErrorCode = 0
-	ErrOffsetOutOfRange        ErrorCode = 1
-	ErrCorruptMessage          ErrorCode = 2
-	ErrUnknownTopicOrPartition ErrorCode = 3
-	ErrNotLeaderForPartition   ErrorCode = 6
-	ErrRequestTimedOut         ErrorCode = 7
-	ErrMessageTooLarge         ErrorCode = 10
-	ErrInvalidTopicException   ErrorCode = 17
-	ErrUnsupportedVersion      ErrorCode = 35
-	ErrTopicAlreadyExists      ErrorCode = 36
-	ErrInvalidPartitions       ErrorCode = 37
-	ErrInvalidRequest          ErrorCode = 42
+	ErrUnknownServerError        ErrorCode = -1
+	ErrNone                      ErrorCode = 0
+	ErrOffsetOutOfRange          ErrorCode = 1
+	ErrCorruptMessage            ErrorCode = 2
+	ErrUnknownTopicOrPartition   ErrorCode = 3
+	ErrNotLeaderForPartition     ErrorCode = 6
+	ErrRequestTimedOut           ErrorCode = 7
+	ErrMessageTooLarge           ErrorCode = 10
+	ErrCoordinatorNotAvailable   ErrorCode = 15
+	ErrNotCoordinator            ErrorCode = 16
+	ErrInvalidTopicException     ErrorCode = 17
+	ErrIllegalGeneration         ErrorCode = 22
+	ErrInconsistentGroupProtocol ErrorCode = 23
+	ErrInvalidGroupID            ErrorCode = 24
+	ErrUnknownMemberID           ErrorCode = 25
+	ErrInvalidSessionTimeout     ErrorCode = 26
+	ErrRebalanceInProgress       ErrorCode = 27
+	ErrUnsupportedVersion        ErrorCode = 35
+	ErrTopicAlreadyExists        ErrorCode = 36
+	ErrInvalidPartitions         ErrorCode = 37
+	ErrInvalidRequest            ErrorCode = 42
 )
 
 // String returns the canonical name of the error code.
@@ -40,8 +48,24 @@ func (e ErrorCode) String() string {
 		return "REQUEST_TIMED_OUT"
 	case ErrMessageTooLarge:
 		return "MESSAGE_TOO_LARGE"
+	case ErrCoordinatorNotAvailable:
+		return "COORDINATOR_NOT_AVAILABLE"
+	case ErrNotCoordinator:
+		return "NOT_COORDINATOR"
 	case ErrInvalidTopicException:
 		return "INVALID_TOPIC_EXCEPTION"
+	case ErrIllegalGeneration:
+		return "ILLEGAL_GENERATION"
+	case ErrInconsistentGroupProtocol:
+		return "INCONSISTENT_GROUP_PROTOCOL"
+	case ErrInvalidGroupID:
+		return "INVALID_GROUP_ID"
+	case ErrUnknownMemberID:
+		return "UNKNOWN_MEMBER_ID"
+	case ErrInvalidSessionTimeout:
+		return "INVALID_SESSION_TIMEOUT"
+	case ErrRebalanceInProgress:
+		return "REBALANCE_IN_PROGRESS"
 	case ErrUnsupportedVersion:
 		return "UNSUPPORTED_VERSION"
 	case ErrTopicAlreadyExists:
