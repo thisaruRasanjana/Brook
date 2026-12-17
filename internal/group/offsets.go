@@ -203,6 +203,30 @@ func (s *offsetStore) fetch(groupID string, topics []api.OffsetFetchTopic) []api
 	return results
 }
 
+// CommittedOffsetSnapshot represents one committed offset entry in memory.
+type CommittedOffsetSnapshot struct {
+	Group     string
+	Topic     string
+	Partition int32
+	Offset    int64
+}
+
+func (s *offsetStore) snapshot() []CommittedOffsetSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]CommittedOffsetSnapshot, 0, len(s.offsets))
+	for k, v := range s.offsets {
+		out = append(out, CommittedOffsetSnapshot{
+			Group:     k.groupID,
+			Topic:     k.topic,
+			Partition: k.partition,
+			Offset:    v.offset,
+		})
+	}
+	return out
+}
+
 func encodeOffsetKey(k offsetKey) []byte {
 	var buf []byte
 	buf = binary.BigEndian.AppendUint16(buf, offsetRecordVersion)

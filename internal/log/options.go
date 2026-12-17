@@ -30,6 +30,7 @@ type Config struct {
 	MaxBatchBytes      int64
 	SyncMode           SyncMode
 	SyncInterval       time.Duration
+	OnSync             func(time.Duration)
 }
 
 // DefaultConfig returns the default partition log configuration.

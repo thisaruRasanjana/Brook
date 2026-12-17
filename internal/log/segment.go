@@ -218,6 +218,45 @@ func (s *segment) readBatches(startPos int64, maxBytes int, maxReadPos int64) ([
 	return batches, totalBytes, nextOffset, nil
 }
 
+func (s *segment) readRange(startPos int64, maxBytes int, maxReadPos int64) (totalBytes int64, recordCount int64, nextOffset int64, err error) {
+	pos := startPos
+	nextOffset = s.baseOffset
+	var batchCount int
+
+	var hdrBuf [batch.HeaderSize]byte
+	for pos+batch.HeaderSize <= maxReadPos {
+		if _, err := s.logFile.ReadAt(hdrBuf[:], pos); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return 0, 0, 0, err
+		}
+		hdr, err := batch.ParseHeader(hdrBuf[:])
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		total := int64(hdr.TotalSize())
+		if pos+total > maxReadPos {
+			break
+		}
+		if batchCount > 0 && maxBytes > 0 && totalBytes+total > int64(maxBytes) {
+			break
+		}
+
+		batchCount++
+		totalBytes += total
+		recordCount += int64(hdr.RecordCount)
+		nextOffset = hdr.NextOffset()
+		pos += total
+
+		if maxBytes > 0 && totalBytes >= int64(maxBytes) {
+			break
+		}
+	}
+
+	return totalBytes, recordCount, nextOffset, nil
+}
+
 func (s *segment) findTruncatePosition(targetOffset int64) (pos int64, maxTS int64, found bool, err error) {
 	var hdrBuf [batch.HeaderSize]byte
 	for pos+batch.HeaderSize <= s.size {

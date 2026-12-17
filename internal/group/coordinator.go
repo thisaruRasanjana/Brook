@@ -178,6 +178,14 @@ func (c *Coordinator) GroupState(groupID string) (State, int32, int) {
 	return g.state, g.generationID, len(g.members)
 }
 
+// AllCommittedOffsets returns a snapshot of all latest committed offsets held by the coordinator.
+func (c *Coordinator) AllCommittedOffsets() []CommittedOffsetSnapshot {
+	if c == nil || c.offsets == nil {
+		return nil
+	}
+	return c.offsets.snapshot()
+}
+
 func (c *Coordinator) getOrCreateGroup(groupID string) (*groupState, bool) {
 	c.mu.RLock()
 	if c.closed {

@@ -29,6 +29,7 @@ type Config struct {
 	OffsetsTopicPartitions   int32  `yaml:"offsets.topic.partitions"`
 	GroupMinSessionTimeoutMs int32  `yaml:"group.min.session.timeout.ms"`
 	GroupMaxSessionTimeoutMs int32  `yaml:"group.max.session.timeout.ms"`
+	PprofEnabled             bool   `yaml:"pprof.enabled"`
 }
 
 // Defaults returns a Config struct populated with default settings.
@@ -53,6 +54,7 @@ func Defaults() *Config {
 		OffsetsTopicPartitions:   4,
 		GroupMinSessionTimeoutMs: 100,
 		GroupMaxSessionTimeoutMs: 300000,
+		PprofEnabled:             false,
 	}
 }
 
