@@ -14,6 +14,7 @@ import (
 	"github.com/brook/internal/batch"
 	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
+	"github.com/brook/internal/metrics"
 )
 
 // Config configures a single Brook broker core.
@@ -26,6 +27,7 @@ type Config struct {
 	OffsetsTopicPartitions int32
 	LogConfig              log.Config
 	GroupConfig            group.Config
+	Metrics                *metrics.Metrics
 }
 
 // DefaultConfig returns sensible defaults for a single-node broker.
@@ -57,6 +59,7 @@ type Broker struct {
 	closed      bool
 	purgatory   *purgatory
 	coordinator *group.Coordinator
+	metrics     *metrics.Metrics
 }
 
 // Open initializes the broker from cfg.DataDir, recovering existing topics and partition logs.
@@ -72,6 +75,9 @@ func Open(cfg Config) (*Broker, error) {
 	}
 	if cfg.OffsetsTopicPartitions <= 0 {
 		cfg.OffsetsTopicPartitions = 4
+	}
+	if cfg.Metrics != nil && cfg.LogConfig.OnSync == nil {
+		cfg.LogConfig.OnSync = cfg.Metrics.ObserveFsync
 	}
 	if err := cfg.LogConfig.Validate(); err != nil {
 		return nil, err
@@ -92,6 +98,7 @@ func Open(cfg Config) (*Broker, error) {
 		advertisedPort: port,
 		topics:         make(map[string]*topicState),
 		purgatory:      newPurgatory(),
+		metrics:        cfg.Metrics,
 	}
 
 	for _, tm := range manifest.Topics {
@@ -136,6 +143,9 @@ func Open(cfg Config) (*Broker, error) {
 		return nil, fmt.Errorf("broker: init group coordinator: %w", err)
 	}
 	b.coordinator = coord
+	if b.metrics != nil {
+		b.metrics.SetStatsProvider(b.statsSnapshot)
+	}
 
 	return b, nil
 }
@@ -437,6 +447,11 @@ func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
 			}
 
 			b.purgatory.notify(topicPartition{topic: tReq.Topic, partition: pReq.Partition})
+			if b.metrics != nil {
+				if hdr, hErr := batch.ParseHeader(pReq.Batch); hErr == nil {
+					b.metrics.RecordProduce(tReq.Topic, int64(hdr.RecordCount), int64(len(pReq.Batch)))
+				}
+			}
 			tRes.Partitions[pi] = api.ProducePartitionResult{
 				Partition:  pReq.Partition,
 				ErrorCode:  api.ErrNone,
@@ -449,23 +464,41 @@ func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
 	return resp
 }
 
+type fetchStat struct {
+	topic   string
+	records int64
+	bytes   int64
+}
+
+func (b *Broker) recordFetchStats(stats []fetchStat) {
+	if b.metrics == nil {
+		return
+	}
+	for _, s := range stats {
+		b.metrics.RecordFetch(s.topic, s.records, s.bytes)
+	}
+}
+
 func (b *Broker) handleFetch(ctx context.Context, req *api.FetchRequest) (*api.FetchResponse, error) {
-	resp, totalBytes, hasError, watchKeys := b.readFetchOnce(req)
+	resp, totalBytes, hasError, watchKeys, stats := b.readFetchOnce(req)
 
 	// Return immediately if we satisfied MinBytes, hit an error, have no valid keys, or MaxWaitMs <= 0.
 	if hasError || len(watchKeys) == 0 || req.MaxWaitMs <= 0 || req.MinBytes <= 0 || totalBytes >= int64(req.MinBytes) {
+		b.recordFetchStats(stats)
 		return resp, nil
 	}
 
 	waiter, ok := b.purgatory.register(watchKeys)
 	if !ok {
+		b.recordFetchStats(stats)
 		return resp, nil
 	}
 	defer b.purgatory.unregister(waiter)
 
 	// Re-check immediately after registering to prevent missed wakeups from concurrent Produces.
-	resp, totalBytes, hasError, _ = b.readFetchOnce(req)
+	resp, totalBytes, hasError, _, stats = b.readFetchOnce(req)
 	if hasError || totalBytes >= int64(req.MinBytes) {
+		b.recordFetchStats(stats)
 		return resp, nil
 	}
 
@@ -475,14 +508,17 @@ func (b *Broker) handleFetch(ctx context.Context, req *api.FetchRequest) (*api.F
 	for {
 		select {
 		case <-waiter.notifyCh:
-			resp, totalBytes, hasError, _ = b.readFetchOnce(req)
+			resp, totalBytes, hasError, _, stats = b.readFetchOnce(req)
 			if hasError || totalBytes >= int64(req.MinBytes) {
+				b.recordFetchStats(stats)
 				return resp, nil
 			}
 		case <-timer.C:
-			resp, _, _, _ = b.readFetchOnce(req)
+			resp, _, _, _, stats = b.readFetchOnce(req)
+			b.recordFetchStats(stats)
 			return resp, nil
 		case <-b.purgatory.closedCh:
+			b.recordFetchStats(stats)
 			return resp, nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -490,13 +526,14 @@ func (b *Broker) handleFetch(ctx context.Context, req *api.FetchRequest) (*api.F
 	}
 }
 
-func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64, bool, []topicPartition) {
+func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64, bool, []topicPartition, []fetchStat) {
 	resp := &api.FetchResponse{
 		Topics: make([]api.FetchTopicResult, len(req.Topics)),
 	}
 	var totalBytes int64
 	hasError := false
 	var watchKeys []topicPartition
+	var stats []fetchStat
 
 	remainingBudget := int64(req.MaxBytes)
 	for ti, tReq := range req.Topics {
@@ -534,7 +571,7 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 				}
 			}
 
-			res, err := pl.Read(pReq.FetchOffset, int(maxPartBytes))
+			res, err := pl.ReadRange(pReq.FetchOffset, int(maxPartBytes))
 			hw := pl.LEO()
 			startOff := pl.LogStartOffset()
 			if err != nil {
@@ -561,6 +598,11 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 					Offset: res.StartPos,
 					Length: res.TotalBytes,
 				}
+				stats = append(stats, fetchStat{
+					topic:   tReq.Topic,
+					records: res.RecordCount,
+					bytes:   res.TotalBytes,
+				})
 			}
 			totalBytes += res.TotalBytes
 			if req.MaxBytes > 0 {
@@ -578,7 +620,64 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 		resp.Topics[ti] = tRes
 	}
 
-	return resp, totalBytes, hasError, watchKeys
+	return resp, totalBytes, hasError, watchKeys, stats
+}
+
+func (b *Broker) statsSnapshot() metrics.StatsSnapshot {
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return metrics.StatsSnapshot{}
+	}
+	var partitionsLed int
+	var segmentsTotal int
+	for _, ts := range b.topics {
+		for _, pl := range ts.partitions {
+			if pl != nil {
+				partitionsLed++
+				segmentsTotal += pl.SegmentCount()
+			}
+		}
+	}
+	coord := b.coordinator
+	b.mu.RUnlock()
+
+	isrMin := 0
+	if partitionsLed > 0 {
+		isrMin = 1
+	}
+
+	var lags []metrics.GroupLagSample
+	if coord != nil {
+		committed := coord.AllCommittedOffsets()
+		lags = make([]metrics.GroupLagSample, 0, len(committed))
+		for _, c := range committed {
+			pl := b.getPartitionLog(c.Topic, c.Partition)
+			if pl == nil {
+				continue
+			}
+			lag := pl.LEO() - c.Offset
+			if lag < 0 {
+				lag = 0
+			}
+			lags = append(lags, metrics.GroupLagSample{
+				Group:     c.Group,
+				Topic:     c.Topic,
+				Partition: c.Partition,
+				Lag:       lag,
+			})
+		}
+	}
+
+	return metrics.StatsSnapshot{
+		PartitionsLed:             partitionsLed,
+		SegmentsTotal:             segmentsTotal,
+		ISRSizeMin:                isrMin,
+		UnderReplicatedPartitions: 0,
+		RaftTerm:                  0,
+		RaftRole:                  0,
+		GroupLags:                 lags,
+	}
 }
 
 func (b *Broker) handleListOffsets(req *api.ListOffsetsRequest) *api.ListOffsetsResponse {

@@ -16,6 +16,11 @@ import (
 	"github.com/brook/internal/wire/native"
 )
 
+// RequestObserver observes handled RPC completions.
+type RequestObserver interface {
+	ObserveRequest(apiName, status string, d time.Duration)
+}
+
 // Config configures the TCP server transport.
 type Config struct {
 	ListenAddr     string
@@ -24,6 +29,7 @@ type Config struct {
 	ReadTimeout    time.Duration
 	WriteTimeout   time.Duration
 	MaxConnections int
+	Observer       RequestObserver
 }
 
 // DefaultConfig returns sensible server defaults.
@@ -248,8 +254,12 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 
+		reqStart := time.Now()
 		resp, err := s.handler.Handle(ctx, hdr, req)
 		if err != nil {
+			if s.cfg.Observer != nil {
+				s.cfg.Observer.ObserveRequest(hdr.APIKey.String(), "error", time.Since(reqStart))
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -257,15 +267,27 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		if resp == nil {
+			if s.cfg.Observer != nil {
+				s.cfg.Observer.ObserveRequest(hdr.APIKey.String(), "ok", time.Since(reqStart))
+			}
 			continue
 		}
 
 		if err := conn.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout)); err != nil {
+			if s.cfg.Observer != nil {
+				s.cfg.Observer.ObserveRequest(hdr.APIKey.String(), "error", time.Since(reqStart))
+			}
 			return
 		}
 		if err := native.WriteResponse(conn, hdr.CorrelationID, resp); err != nil {
+			if s.cfg.Observer != nil {
+				s.cfg.Observer.ObserveRequest(hdr.APIKey.String(), "error", time.Since(reqStart))
+			}
 			s.logger.Debug("write response failed", "remote_addr", remote, "err", err)
 			return
+		}
+		if s.cfg.Observer != nil {
+			s.cfg.Observer.ObserveRequest(hdr.APIKey.String(), "ok", time.Since(reqStart))
 		}
 	}
 }

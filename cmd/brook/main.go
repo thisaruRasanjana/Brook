@@ -15,11 +15,12 @@ import (
 	"github.com/brook/internal/config"
 	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
+	"github.com/brook/internal/metrics"
 	"github.com/brook/internal/server"
 )
 
 var (
-	version   = "0.1.0-dev (phase-3)"
+	version   = "0.1.0-dev (phase-4)"
 	buildTime = "unknown"
 )
 
@@ -39,6 +40,7 @@ func parseLogLevel(levelStr string) slog.Level {
 func main() {
 	versionFlag := flag.Bool("version", false, "print version information and exit")
 	configPath := flag.String("config", "", "path to YAML configuration file")
+	pprofFlag := flag.Bool("pprof", false, "enable net/http/pprof endpoints on admin port")
 	flag.Parse()
 
 	if *versionFlag {
@@ -56,6 +58,9 @@ func main() {
 		Level: parseLogLevel(cfg.LogLevel),
 	}))
 	slog.SetDefault(logger)
+
+	m := metrics.New()
+	pprofEnabled := cfg.PprofEnabled || *pprofFlag
 
 	logCfg := log.Config{
 		SegmentBytes:       cfg.SegmentBytes,
@@ -81,6 +86,7 @@ func main() {
 		OffsetsTopicPartitions: cfg.OffsetsTopicPartitions,
 		LogConfig:              logCfg,
 		GroupConfig:            groupCfg,
+		Metrics:                m,
 	})
 	if err != nil {
 		logger.Error("failed to open broker", "err", err)
@@ -90,7 +96,20 @@ func main() {
 	srvCfg := server.DefaultConfig()
 	srvCfg.ListenAddr = cfg.ListenAddr
 	srvCfg.MaxFrameSize = cfg.MaxFrameSize
+	srvCfg.Observer = m
 	srv := server.New(srvCfg, b, logger)
+
+	var adminSrv *metrics.AdminServer
+	adminErrCh := make(chan error, 1)
+	if cfg.AdminAddr != "" {
+		adminSrv = metrics.NewAdminServer(metrics.AdminConfig{
+			Addr:         cfg.AdminAddr,
+			PprofEnabled: pprofEnabled,
+		}, m)
+		go func() {
+			adminErrCh <- adminSrv.Start()
+		}()
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -105,6 +124,8 @@ func main() {
 		"build_time", buildTime,
 		"node_id", cfg.NodeID,
 		"listen", cfg.ListenAddr,
+		"admin", cfg.AdminAddr,
+		"pprof", pprofEnabled,
 		"data_dir", cfg.DataDir,
 	)
 
@@ -117,10 +138,22 @@ func main() {
 			_ = b.Close()
 			os.Exit(1)
 		}
+	case err := <-adminErrCh:
+		if err != nil {
+			logger.Error("admin server exited with error", "err", err)
+			_ = srv.Shutdown(context.Background())
+			_ = b.Close()
+			os.Exit(1)
+		}
 	}
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if adminSrv != nil {
+		if err := adminSrv.Shutdown(shutCtx); err != nil {
+			logger.Warn("admin server shutdown incomplete", "err", err)
+		}
+	}
 	if err := srv.Shutdown(shutCtx); err != nil {
 		logger.Warn("server shutdown incomplete", "err", err)
 	}

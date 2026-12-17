@@ -13,11 +13,22 @@ import (
 
 // ReadResult holds raw batches read from a single segment along with file-range metadata.
 type ReadResult struct {
-	Batches    [][]byte
-	NextOffset int64
-	Segment    string
-	StartPos   int64
-	TotalBytes int64
+	Batches     [][]byte
+	NextOffset  int64
+	Segment     string
+	StartPos    int64
+	TotalBytes  int64
+	RecordCount int64
+}
+
+// ReadRangeResult describes a contiguous file slice of complete RecordBatches without
+// loading batch payloads into memory.
+type ReadRangeResult struct {
+	NextOffset  int64
+	Segment     string
+	StartPos    int64
+	TotalBytes  int64
+	RecordCount int64
 }
 
 // Log is a single-partition, segmented append-only commit log.
@@ -165,11 +176,15 @@ func (l *Log) AppendWithEpoch(rawBatch []byte, leaderEpoch int32) (int64, error)
 	l.leo = hdr.NextOffset()
 
 	if l.cfg.SyncMode == SyncAlways {
+		syncStart := time.Now()
 		if err := active.sync(); err != nil {
 			return 0, err
 		}
 		if err := writeOffsetCheckpoint(filepath.Join(l.dir, recoveryPointFile), l.leo); err != nil {
 			return 0, err
+		}
+		if l.cfg.OnSync != nil {
+			l.cfg.OnSync(time.Since(syncStart))
 		}
 	}
 
@@ -220,16 +235,67 @@ func (l *Log) Read(offset int64, maxBytes int) (*ReadResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	var recCount int64
+	for _, b := range batches {
+		if hdr, hErr := batch.ParseHeader(b); hErr == nil {
+			recCount += int64(hdr.RecordCount)
+		}
+	}
 	if len(batches) == 0 {
 		nextOffset = offset
 	}
 
 	return &ReadResult{
-		Batches:    batches,
-		NextOffset: nextOffset,
-		Segment:    seg.logPath,
-		StartPos:   startPos,
-		TotalBytes: totalBytes,
+		Batches:     batches,
+		NextOffset:  nextOffset,
+		Segment:     seg.logPath,
+		StartPos:    startPos,
+		TotalBytes:  totalBytes,
+		RecordCount: recCount,
+	}, nil
+}
+
+// ReadRange returns the file range covering complete RecordBatches starting at or containing
+// offset, up to maxBytes, without allocating or copying batch payloads.
+func (l *Log) ReadRange(offset int64, maxBytes int) (ReadRangeResult, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if l.closed {
+		return ReadRangeResult{}, ErrClosed
+	}
+	if offset < l.logStartOffset || offset > l.leo {
+		return ReadRangeResult{}, fmt.Errorf("%w: requested %d outside [%d, %d]", ErrOffsetOutOfRange, offset, l.logStartOffset, l.leo)
+	}
+	if offset == l.leo {
+		return ReadRangeResult{NextOffset: l.leo}, nil
+	}
+
+	seg := l.findSegment(offset)
+	if seg == nil {
+		return ReadRangeResult{}, fmt.Errorf("%w: no segment for offset %d", ErrOffsetOutOfRange, offset)
+	}
+
+	maxReadPos := seg.size
+	startPos, err := seg.findStartPosition(offset, maxReadPos)
+	if err != nil {
+		return ReadRangeResult{}, err
+	}
+
+	totalBytes, recCount, nextOffset, err := seg.readRange(startPos, maxBytes, maxReadPos)
+	if err != nil {
+		return ReadRangeResult{}, err
+	}
+	if totalBytes == 0 {
+		nextOffset = offset
+	}
+
+	return ReadRangeResult{
+		NextOffset:  nextOffset,
+		Segment:     seg.logPath,
+		StartPos:    startPos,
+		TotalBytes:  totalBytes,
+		RecordCount: recCount,
 	}, nil
 }
 
@@ -447,10 +513,17 @@ func (l *Log) Sync() error {
 	if l.closed {
 		return ErrClosed
 	}
+	start := time.Now()
 	if err := l.activeSegment().sync(); err != nil {
 		return err
 	}
-	return writeOffsetCheckpoint(filepath.Join(l.dir, recoveryPointFile), l.leo)
+	if err := writeOffsetCheckpoint(filepath.Join(l.dir, recoveryPointFile), l.leo); err != nil {
+		return err
+	}
+	if l.cfg.OnSync != nil {
+		l.cfg.OnSync(time.Since(start))
+	}
+	return nil
 }
 
 // Close stops any background sync goroutine, flushes checkpoints, and closes all segment files.

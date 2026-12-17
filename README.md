@@ -4,7 +4,7 @@ A lightweight, Kafka-style distributed commit log written in Go.
 
 Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
 
-> **Current Status:** **Phase 3 complete** (single-node TCP broker, native wire protocol, long-poll fetch purgatory, consumer groups with `__consumer_offsets`, `pkg/client`, and `brookctl` CLI). Metrics, Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
+> **Current Status:** **Phase 4 complete** (single-node TCP broker, native wire protocol, long-poll fetch purgatory, consumer groups with `__consumer_offsets`, Prometheus `/metrics`, opt-in `pprof`, Grafana dashboard, and `brookbench`). Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
 
 ---
 
@@ -49,7 +49,7 @@ brook/
   cmd/
     brook/             Broker daemon entrypoint
     brookctl/          CLI client (create-topic, list-topics, produce, consume)
-    brookbench/        Load generator (stub)
+    brookbench/        Load generator (produce, consume, mixed workloads)
   internal/
     batch/             Kafka RecordBatch v2 encode, decode, CRC-32C, stamping
     log/               Segmented commit log, sparse .index, checkpoints, recovery, retention
@@ -63,13 +63,14 @@ brook/
     raft/              Raft consensus for metadata (stub)
     controller/        Metadata state machine (stub)
     replication/       Follower fetchers, ISR, high watermark (stub)
-    metrics/           Prometheus instrumentation (stub)
+    metrics/           Prometheus /metrics, /healthz, and opt-in pprof admin server
   pkg/client/          Public Go client library (Client, Producer, Consumer, GroupConsumer)
   docs/
     adr/               Architecture Decision Records
+    grafana/           Grafana dashboard JSON
     phases/            Per-phase implementation & verification reports
   test/                End-to-end integration tests (chaos tests planned)
-  bench/               Benchmark scripts & results (planned)
+  bench/               Single-node benchmark scripts, Docker comparison config, results
 ```
 
 ---
@@ -82,7 +83,7 @@ brook/
 | **Phase 1** | `RecordBatch v2` codec (`internal/batch`) & segmented log engine (`internal/log`) | Complete | [phase-1.md](docs/phases/phase-1.md) |
 | **Phase 2** | Native wire protocol, single-node TCP broker, `brookctl`, Go client | Complete | [phase-2.md](docs/phases/phase-2.md) |
 | **Phase 3** | Consumer groups, `__consumer_offsets`, rebalancing, offset commits | Complete | [phase-3.md](docs/phases/phase-3.md) |
-| **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Planned | — |
+| **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Complete | [phase-4.md](docs/phases/phase-4.md) |
 | **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Planned | — |
 | **Phase 6** | Partition replication, ISR tracking, high watermark, `acks=all` | Planned | — |
 | **Phase 7** | Kafka wire-protocol compatibility & client matrix tests | Planned | — |
@@ -156,8 +157,10 @@ Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1
   - [ADR 001: YAML Parser](docs/adr/001-yaml-parser.md)
   - [ADR 002: RecordBatch v2 Layout and Log Engine Defaults](docs/adr/002-record-batch-and-log-defaults.md)
   - [ADR 003: Native Wire Protocol and File-Range Streaming](docs/adr/003-native-wire-protocol.md)
+  - [ADR 004: Prometheus Client Library (`client_golang`)](docs/adr/004-prometheus-metrics.md)
 - **Phase Reports:**
   - [Phase 0: Foundations](docs/phases/phase-0.md)
   - [Phase 1: Log Engine and Batch Codec](docs/phases/phase-1.md)
   - [Phase 2: Native Protocol and Single-Node Broker](docs/phases/phase-2.md)
   - [Phase 3: Consumer Groups and Committed Offsets](docs/phases/phase-3.md)
+  - [Phase 4: Observability and First Benchmarks](docs/phases/phase-4.md)

@@ -1,0 +1,121 @@
+{
+  "title": "Brook Broker Overview",
+  "uid": "brook-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Partitions Led",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [
+        { "expr": "brook_partitions_led", "legendFormat": "partitions" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Total Segments",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [
+        { "expr": "brook_segments_total", "legendFormat": "segments" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Under-Replicated Partitions",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [
+        { "expr": "brook_under_replicated_partitions", "legendFormat": "under-replicated" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Go Heap In-Use / Process RSS",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [
+        { "expr": "go_memstats_heap_inuse_bytes", "legendFormat": "heap_inuse" },
+        { "expr": "process_resident_memory_bytes", "legendFormat": "rss" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Messages In / Out (msgs/s)",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (topic) (rate(brook_messages_in_total[1m]))", "legendFormat": "in {{topic}}" },
+        { "expr": "sum by (topic) (rate(brook_messages_out_total[1m]))", "legendFormat": "out {{topic}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Bytes In / Out (bytes/s)",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (topic) (rate(brook_bytes_in_total[1m]))", "legendFormat": "in {{topic}}" },
+        { "expr": "sum by (topic) (rate(brook_bytes_out_total[1m]))", "legendFormat": "out {{topic}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Produce & Fetch Latency (p50 / p99)",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum by (le, api) (rate(brook_request_duration_seconds_bucket{api=~\"Produce|Fetch\"}[1m])))",
+          "legendFormat": "{{api}} p50"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le, api) (rate(brook_request_duration_seconds_bucket{api=~\"Produce|Fetch\"}[1m])))",
+          "legendFormat": "{{api}} p99"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Request Rate by API & Status",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (api, status) (rate(brook_requests_total[1m]))", "legendFormat": "{{api}} ({{status}})" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Consumer Group Lag",
+      "gridPos": { "x": 0, "y": 20, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "brook_consumer_group_lag", "legendFormat": "{{group}} {{topic}}-{{partition}}" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Fsync Latency (p50 / p99) & Goroutines",
+      "gridPos": { "x": 12, "y": 20, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(brook_log_fsync_duration_seconds_bucket[1m])))",
+          "legendFormat": "fsync p50"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(brook_log_fsync_duration_seconds_bucket[1m])))",
+          "legendFormat": "fsync p99"
+        },
+        { "expr": "go_goroutines", "legendFormat": "goroutines" }
+      ]
+    }
+  ]
+}
