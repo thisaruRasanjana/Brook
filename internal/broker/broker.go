@@ -16,6 +16,7 @@ import (
 	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
 	"github.com/brook/internal/metrics"
+	"github.com/brook/internal/replication"
 )
 
 // PeerCaller sends an internal RPC request to a peer broker address.
@@ -29,6 +30,8 @@ type Config struct {
 	ListenAddr               string
 	DefaultPartitions        int32
 	DefaultReplicationFactor int16
+	MinInsyncReplicas        int
+	ReplicaLagTimeMax        time.Duration
 	OffsetsTopicPartitions   int32
 	BrokerSessionTimeout     time.Duration
 	LogConfig                log.Config
@@ -47,6 +50,8 @@ func DefaultConfig() Config {
 		ListenAddr:               ":9092",
 		DefaultPartitions:        1,
 		DefaultReplicationFactor: 1,
+		MinInsyncReplicas:        1,
+		ReplicaLagTimeMax:        1500 * time.Millisecond,
 		OffsetsTopicPartitions:   4,
 		BrokerSessionTimeout:     2 * time.Second,
 		LogConfig:                log.DefaultConfig(),
@@ -65,16 +70,19 @@ type Broker struct {
 	advertisedHost string
 	advertisedPort int32
 
-	mu            sync.RWMutex
-	topics        map[string]*topicState
-	closed        bool
-	purgatory     *purgatory
-	coordinator   *group.Coordinator
-	metrics       *metrics.Metrics
-	controller    *controller.Controller
-	metaNotifyCh  chan struct{}
-	clusterStopCh chan struct{}
-	clusterWg     sync.WaitGroup
+	mu             sync.RWMutex
+	topics         map[string]*topicState
+	closed         bool
+	purgatory      *purgatory
+	hwPurgatory    *purgatory
+	coordinator    *group.Coordinator
+	metrics        *metrics.Metrics
+	controller     *controller.Controller
+	replicaTracker *replication.ReplicaTracker
+	fetcher        *replication.FetcherManager
+	metaNotifyCh   chan struct{}
+	clusterStopCh  chan struct{}
+	clusterWg      sync.WaitGroup
 }
 
 // Open initializes the broker from cfg.DataDir, recovering existing topics and partition logs.
@@ -90,6 +98,12 @@ func Open(cfg Config) (*Broker, error) {
 	}
 	if cfg.OffsetsTopicPartitions <= 0 {
 		cfg.OffsetsTopicPartitions = 4
+	}
+	if cfg.MinInsyncReplicas <= 0 {
+		cfg.MinInsyncReplicas = 1
+	}
+	if cfg.ReplicaLagTimeMax <= 0 {
+		cfg.ReplicaLagTimeMax = 1500 * time.Millisecond
 	}
 	if cfg.Metrics != nil && cfg.LogConfig.OnSync == nil {
 		cfg.LogConfig.OnSync = cfg.Metrics.ObserveFsync
@@ -113,9 +127,16 @@ func Open(cfg Config) (*Broker, error) {
 		advertisedPort: port,
 		topics:         make(map[string]*topicState),
 		purgatory:      newPurgatory(),
+		hwPurgatory:    newPurgatory(),
 		metrics:        cfg.Metrics,
 		controller:     cfg.Controller,
 		metaNotifyCh:   make(chan struct{}, 1),
+	}
+	if cfg.Controller != nil {
+		b.replicaTracker = replication.NewReplicaTracker(cfg.NodeID)
+		if cfg.PeerCall != nil {
+			b.fetcher = replication.NewFetcherManager(cfg.NodeID, replication.PeerCaller(cfg.PeerCall))
+		}
 	}
 
 	for _, tm := range manifest.Topics {
@@ -183,7 +204,9 @@ func (b *Broker) Close() error {
 	}
 	b.closed = true
 	b.purgatory.close()
+	b.hwPurgatory.close()
 	coord := b.coordinator
+	fetcher := b.fetcher
 	cStop := b.clusterStopCh
 	var allLogs []*log.Log
 	for _, t := range b.topics {
@@ -193,6 +216,9 @@ func (b *Broker) Close() error {
 
 	if b.controller != nil {
 		b.controller.SetOnUpdate(nil)
+	}
+	if fetcher != nil {
+		fetcher.Close()
 	}
 	if cStop != nil {
 		close(cStop)
@@ -229,11 +255,18 @@ func (b *Broker) Handle(ctx context.Context, hdr api.RequestHeader, req api.Requ
 		}
 		return b.handleMetadata(r), nil
 	case *api.ProduceRequest:
-		return b.handleProduce(r), nil
+		return b.handleProduce(ctx, r), nil
 	case *api.FetchRequest:
 		return b.handleFetch(ctx, r)
 	case *api.ListOffsetsRequest:
 		return b.handleListOffsets(r), nil
+	case *api.OffsetForLeaderEpochRequest:
+		return b.handleOffsetForLeaderEpoch(r), nil
+	case *api.AlterPartitionRequest:
+		if b.controller == nil {
+			return &api.AlterPartitionResponse{ErrorCode: api.ErrInvalidRequest}, nil
+		}
+		return b.controller.AlterPartition(ctx, r), nil
 	case *api.FindCoordinatorRequest:
 		return b.handleFindCoordinator(r), nil
 	case *api.JoinGroupRequest:
@@ -292,6 +325,8 @@ func (b *Broker) handleApiVersions() *api.ApiVersionsResponse {
 			{APIKey: api.APISyncGroup, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIApiVersions, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APICreateTopics, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIOffsetForLeaderEpoch, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIAlterPartition, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIBrokerRegistration, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIBrokerHeartbeat, MinVersion: 0, MaxVersion: 0},
 		},
@@ -440,11 +475,20 @@ func (b *Broker) handleMetadata(req *api.MetadataRequest) *api.MetadataResponse 
 	}
 }
 
-func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
-	validAcks := req.Acks == 0 || req.Acks == 1
+type pendingAck struct {
+	ti           int
+	pi           int
+	tp           topicPartition
+	targetOffset int64
+}
+
+func (b *Broker) handleProduce(ctx context.Context, req *api.ProduceRequest) *api.ProduceResponse {
+	validAcks := req.Acks == 0 || req.Acks == 1 || req.Acks == -1
 	resp := &api.ProduceResponse{
 		Topics: make([]api.ProduceTopicResult, len(req.Topics)),
 	}
+
+	var pending []pendingAck
 
 	for ti, tReq := range req.Topics {
 		tRes := api.ProduceTopicResult{
@@ -470,6 +514,16 @@ func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
 				continue
 			}
 
+			leaderEpoch, isrLen, hasMeta := b.partitionMeta(tReq.Topic, pReq.Partition)
+			if req.Acks == -1 && hasMeta && isrLen < b.cfg.MinInsyncReplicas {
+				tRes.Partitions[pi] = api.ProducePartitionResult{
+					Partition:  pReq.Partition,
+					ErrorCode:  api.ErrNotEnoughReplicas,
+					BaseOffset: -1,
+				}
+				continue
+			}
+
 			pl := b.getPartitionLog(tReq.Topic, pReq.Partition)
 			if pl == nil {
 				tRes.Partitions[pi] = api.ProducePartitionResult{
@@ -489,7 +543,8 @@ func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
 				continue
 			}
 
-			baseOff, err := pl.Append(pReq.Batch)
+			hdr, _ := batch.ParseHeader(pReq.Batch)
+			baseOff, err := pl.AppendWithEpoch(pReq.Batch, leaderEpoch)
 			if err != nil {
 				code := api.ErrUnknownServerError
 				if errors.Is(err, log.ErrBatchTooLarge) {
@@ -504,23 +559,128 @@ func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
 				}
 				continue
 			}
+			if hasMeta {
+				_ = pl.RecordLeaderEpoch(leaderEpoch, baseOff)
+			}
 
-			b.purgatory.notify(topicPartition{topic: tReq.Topic, partition: pReq.Partition})
-			if b.metrics != nil {
-				if hdr, hErr := batch.ParseHeader(pReq.Batch); hErr == nil {
-					b.metrics.RecordProduce(tReq.Topic, int64(hdr.RecordCount), int64(len(pReq.Batch)))
+			newLEO := baseOff + int64(hdr.LastOffsetDelta) + 1
+			tp := topicPartition{topic: tReq.Topic, partition: pReq.Partition}
+			hw := newLEO
+			if b.replicaTracker != nil && hasMeta {
+				var adv bool
+				hw, adv = b.replicaTracker.RecordLeaderAppend(tReq.Topic, pReq.Partition, newLEO)
+				if adv {
+					b.hwPurgatory.notify(tp)
 				}
+			}
+
+			b.purgatory.notify(tp)
+			if b.metrics != nil {
+				b.metrics.RecordProduce(tReq.Topic, int64(hdr.RecordCount), int64(len(pReq.Batch)))
 			}
 			tRes.Partitions[pi] = api.ProducePartitionResult{
 				Partition:  pReq.Partition,
 				ErrorCode:  api.ErrNone,
 				BaseOffset: baseOff,
 			}
+
+			if req.Acks == -1 && hw < newLEO {
+				pending = append(pending, pendingAck{
+					ti:           ti,
+					pi:           pi,
+					tp:           tp,
+					targetOffset: newLEO,
+				})
+			}
 		}
 		resp.Topics[ti] = tRes
 	}
 
+	if len(pending) > 0 {
+		b.waitProduceAcks(ctx, req.TimeoutMs, pending, resp)
+	}
 	return resp
+}
+
+func (b *Broker) waitProduceAcks(ctx context.Context, timeoutMs int32, pending []pendingAck, resp *api.ProduceResponse) {
+	keys := make([]topicPartition, len(pending))
+	for i, p := range pending {
+		keys[i] = p.tp
+	}
+	waiter, ok := b.hwPurgatory.register(keys)
+	if !ok {
+		return
+	}
+	defer b.hwPurgatory.unregister(waiter)
+
+	allSatisfied := func() bool {
+		for _, p := range pending {
+			pl := b.getPartitionLog(p.tp.topic, p.tp.partition)
+			if pl == nil {
+				continue
+			}
+			hw := pl.LEO()
+			if b.replicaTracker != nil {
+				hw = b.replicaTracker.HighWatermark(p.tp.topic, p.tp.partition, hw)
+			}
+			if hw < p.targetOffset {
+				return false
+			}
+		}
+		return true
+	}
+
+	if allSatisfied() {
+		return
+	}
+
+	timeout := time.Duration(timeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-waiter.notifyCh:
+			if allSatisfied() {
+				return
+			}
+		case <-timer.C:
+			for _, p := range pending {
+				pl := b.getPartitionLog(p.tp.topic, p.tp.partition)
+				if pl == nil {
+					continue
+				}
+				hw := pl.LEO()
+				if b.replicaTracker != nil {
+					hw = b.replicaTracker.HighWatermark(p.tp.topic, p.tp.partition, hw)
+				}
+				if hw < p.targetOffset {
+					resp.Topics[p.ti].Partitions[p.pi].ErrorCode = api.ErrRequestTimedOut
+				}
+			}
+			return
+		case <-b.hwPurgatory.closedCh:
+			return
+		case <-ctx.Done():
+			for _, p := range pending {
+				pl := b.getPartitionLog(p.tp.topic, p.tp.partition)
+				if pl == nil {
+					continue
+				}
+				hw := pl.LEO()
+				if b.replicaTracker != nil {
+					hw = b.replicaTracker.HighWatermark(p.tp.topic, p.tp.partition, hw)
+				}
+				if hw < p.targetOffset {
+					resp.Topics[p.ti].Partitions[p.pi].ErrorCode = api.ErrRequestTimedOut
+				}
+			}
+			return
+		}
+	}
 }
 
 type fetchStat struct {
@@ -594,6 +754,8 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 	var watchKeys []topicPartition
 	var stats []fetchStat
 
+	isReplica := req.ReplicaID >= 0
+	var hw int64
 	remainingBudget := int64(req.MaxBytes)
 	for ti, tReq := range req.Topics {
 		tRes := api.FetchTopicResult{
@@ -619,6 +781,51 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 				continue
 			}
 
+			leo := pl.LEO()
+			startOff := pl.LogStartOffset()
+			hw = leo
+			if b.replicaTracker != nil && tReq.Topic != group.OffsetsTopicName {
+				if isReplica {
+					var adv bool
+					var rejoin *replication.ISRChange
+					hw, adv, rejoin = b.replicaTracker.RecordFollowerFetch(tReq.Topic, pReq.Partition, req.ReplicaID, pReq.FetchOffset, leo, time.Now())
+					if adv {
+						tp := topicPartition{topic: tReq.Topic, partition: pReq.Partition}
+						b.hwPurgatory.notify(tp)
+						b.purgatory.notify(tp)
+					}
+					if rejoin != nil {
+						b.proposeISRChangeAsync(*rejoin)
+					}
+				} else {
+					hw = b.replicaTracker.HighWatermark(tReq.Topic, pReq.Partition, leo)
+				}
+			}
+
+			if pReq.FetchOffset < startOff || pReq.FetchOffset > leo {
+				hasError = true
+				tRes.Partitions[pi] = api.FetchPartitionResult{
+					Partition:      pReq.Partition,
+					ErrorCode:      api.ErrOffsetOutOfRange,
+					HighWatermark:  hw,
+					LogStartOffset: startOff,
+				}
+				continue
+			}
+
+			watchKeys = append(watchKeys, topicPartition{topic: tReq.Topic, partition: pReq.Partition})
+
+			// Consumers must never observe uncommitted records above HW.
+			if !isReplica && pReq.FetchOffset >= hw {
+				tRes.Partitions[pi] = api.FetchPartitionResult{
+					Partition:      pReq.Partition,
+					ErrorCode:      api.ErrNone,
+					HighWatermark:  hw,
+					LogStartOffset: startOff,
+				}
+				continue
+			}
+
 			maxPartBytes := pReq.MaxBytes
 			if maxPartBytes <= 0 {
 				maxPartBytes = 1024 * 1024
@@ -628,8 +835,8 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 					tRes.Partitions[pi] = api.FetchPartitionResult{
 						Partition:      pReq.Partition,
 						ErrorCode:      api.ErrNone,
-						HighWatermark:  pl.LEO(),
-						LogStartOffset: pl.LogStartOffset(),
+						HighWatermark:  hw,
+						LogStartOffset: startOff,
 					}
 					continue
 				}
@@ -639,8 +846,6 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 			}
 
 			res, err := pl.ReadRange(pReq.FetchOffset, int(maxPartBytes))
-			hw := pl.LEO()
-			startOff := pl.LogStartOffset()
 			if err != nil {
 				hasError = true
 				code := api.ErrUnknownServerError
@@ -656,7 +861,9 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 				continue
 			}
 
-			watchKeys = append(watchKeys, topicPartition{topic: tReq.Topic, partition: pReq.Partition})
+			if !isReplica && res.TotalBytes > 0 && res.NextOffset > hw {
+				res.TotalBytes, res.RecordCount = trimFileRangeToHW(res.Segment, res.StartPos, res.TotalBytes, hw)
+			}
 
 			var fr *api.FileRange
 			if res.TotalBytes > 0 && res.Segment != "" {

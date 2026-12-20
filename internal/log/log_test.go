@@ -380,4 +380,24 @@ func TestLeaderEpochPersistenceAndTruncate(t *testing.T) {
 	if len(epochs) != 1 || epochs[0].Epoch != 1 {
 		t.Fatalf("expected epoch 2 pruned on truncate(3), got %+v", epochs)
 	}
+
+	if err := reopened.RecordLeaderEpoch(3, 3); err != nil {
+		t.Fatalf("RecordLeaderEpoch(3, 3) failed: %v", err)
+	}
+	if _, err := reopened.AppendWithEpoch(makeBatch(t, 4, 1002, 10), 3); err != nil {
+		t.Fatalf("Append epoch 3 failed: %v", err)
+	}
+
+	if ep, endOff := reopened.EndOffsetForEpoch(1); ep != 1 || endOff != 3 {
+		t.Fatalf("EndOffsetForEpoch(1): got (%d, %d), want (1, 3)", ep, endOff)
+	}
+	if ep, endOff := reopened.EndOffsetForEpoch(2); ep != 1 || endOff != 3 {
+		t.Fatalf("EndOffsetForEpoch(2 gap): got (%d, %d), want (1, 3)", ep, endOff)
+	}
+	if ep, endOff := reopened.EndOffsetForEpoch(3); ep != 3 || endOff != 7 {
+		t.Fatalf("EndOffsetForEpoch(3): got (%d, %d), want (3, 7)", ep, endOff)
+	}
+	if ep, endOff := reopened.EndOffsetForEpoch(0); ep != -1 || endOff != 0 {
+		t.Fatalf("EndOffsetForEpoch(0): got (%d, %d), want (-1, 0)", ep, endOff)
+	}
 }

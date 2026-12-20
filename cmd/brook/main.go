@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	version   = "0.1.0-dev (phase-5)"
+	version   = "0.1.0-dev (phase-6)"
 	buildTime = "unknown"
 )
 
@@ -151,6 +151,8 @@ func main() {
 		ListenAddr:               cfg.ListenAddr,
 		DefaultPartitions:        cfg.DefaultPartitions,
 		DefaultReplicationFactor: cfg.DefaultReplicationFactor,
+		MinInsyncReplicas:        cfg.MinInsyncReplicas,
+		ReplicaLagTimeMax:        time.Duration(cfg.ReplicaLagTimeMaxMs) * time.Millisecond,
 		OffsetsTopicPartitions:   cfg.OffsetsTopicPartitions,
 		BrokerSessionTimeout:     sessionTimeout,
 		LogConfig:                logCfg,

@@ -23,6 +23,7 @@ func SupportedVersion(key api.APIKey, version int16) bool {
 		api.APIOffsetCommit, api.APIOffsetFetch, api.APIFindCoordinator,
 		api.APIJoinGroup, api.APIHeartbeat, api.APILeaveGroup, api.APISyncGroup,
 		api.APIApiVersions, api.APICreateTopics,
+		api.APIOffsetForLeaderEpoch, api.APIAlterPartition,
 		api.APIBrokerRegistration, api.APIBrokerHeartbeat:
 		return true
 	default:
@@ -91,6 +92,10 @@ func DecodeRequest(frame []byte) (api.RequestHeader, api.Request, error) {
 		req, err = decodeOffsetCommitRequest(&r)
 	case api.APIOffsetFetch:
 		req, err = decodeOffsetFetchRequest(&r)
+	case api.APIOffsetForLeaderEpoch:
+		req, err = decodeOffsetForLeaderEpochRequest(&r)
+	case api.APIAlterPartition:
+		req, err = decodeAlterPartitionRequest(&r)
 	case api.APIBrokerRegistration:
 		req, err = decodeBrokerRegistrationRequest(&r)
 	case api.APIBrokerHeartbeat:
@@ -145,6 +150,7 @@ func EncodeRequest(hdr api.RequestHeader, req api.Request) ([]byte, error) {
 			}
 		}
 	case *api.FetchRequest:
+		w.writeInt32(r.ReplicaID)
 		w.writeInt32(r.MaxWaitMs)
 		w.writeInt32(r.MinBytes)
 		w.writeInt32(r.MaxBytes)
@@ -220,6 +226,24 @@ func EncodeRequest(hdr api.RequestHeader, req api.Request) ([]byte, error) {
 			for _, pid := range t.Partitions {
 				w.writeInt32(pid)
 			}
+		}
+	case *api.OffsetForLeaderEpochRequest:
+		w.writeInt32(int32(len(r.Topics)))
+		for _, t := range r.Topics {
+			w.writeString(t.Topic)
+			w.writeInt32(int32(len(t.Partitions)))
+			for _, p := range t.Partitions {
+				w.writeInt32(p.Partition)
+				w.writeInt32(p.LeaderEpoch)
+			}
+		}
+	case *api.AlterPartitionRequest:
+		w.writeString(r.Topic)
+		w.writeInt32(r.Partition)
+		w.writeInt32(r.LeaderEpoch)
+		w.writeInt32(int32(len(r.NewISR)))
+		for _, id := range r.NewISR {
+			w.writeInt32(id)
 		}
 	case *api.BrokerRegistrationRequest:
 		w.writeInt32(r.NodeID)
@@ -354,6 +378,26 @@ func WriteResponse(dst io.Writer, correlationID int32, resp api.Response) error 
 				w.writeNullableString(p.Metadata)
 				w.writeInt16(int16(p.ErrorCode))
 			}
+		}
+	case *api.OffsetForLeaderEpochResponse:
+		w.writeInt32(int32(len(r.Topics)))
+		for _, t := range r.Topics {
+			w.writeString(t.Topic)
+			w.writeInt32(int32(len(t.Partitions)))
+			for _, p := range t.Partitions {
+				w.writeInt32(p.Partition)
+				w.writeInt16(int16(p.ErrorCode))
+				w.writeInt32(p.LeaderEpoch)
+				w.writeInt64(p.EndOffset)
+			}
+		}
+	case *api.AlterPartitionResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeInt32(r.ControllerID)
+		w.writeInt32(r.LeaderEpoch)
+		w.writeInt32(int32(len(r.ISR)))
+		for _, id := range r.ISR {
+			w.writeInt32(id)
 		}
 	case *api.BrokerRegistrationResponse:
 		w.writeInt16(int16(r.ErrorCode))
@@ -510,6 +554,10 @@ func DecodeResponse(apiKey api.APIKey, frame []byte) (int32, api.Response, error
 		resp, err = decodeOffsetCommitResponse(&r)
 	case api.APIOffsetFetch:
 		resp, err = decodeOffsetFetchResponse(&r)
+	case api.APIOffsetForLeaderEpoch:
+		resp, err = decodeOffsetForLeaderEpochResponse(&r)
+	case api.APIAlterPartition:
+		resp, err = decodeAlterPartitionResponse(&r)
 	case api.APIBrokerRegistration:
 		resp, err = decodeBrokerRegistrationResponse(&r)
 	case api.APIBrokerHeartbeat:
@@ -607,6 +655,10 @@ func decodeProduceRequest(r *byteReader) (*api.ProduceRequest, error) {
 }
 
 func decodeFetchRequest(r *byteReader) (*api.FetchRequest, error) {
+	replicaID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
 	maxWaitMs, err := r.readInt32Err()
 	if err != nil {
 		return nil, err
@@ -651,7 +703,7 @@ func decodeFetchRequest(r *byteReader) (*api.FetchRequest, error) {
 		}
 		topics[i] = api.FetchTopic{Topic: topic, Partitions: parts}
 	}
-	return &api.FetchRequest{MaxWaitMs: maxWaitMs, MinBytes: minBytes, MaxBytes: maxBytes, Topics: topics}, nil
+	return &api.FetchRequest{ReplicaID: replicaID, MaxWaitMs: maxWaitMs, MinBytes: minBytes, MaxBytes: maxBytes, Topics: topics}, nil
 }
 
 func decodeListOffsetsRequest(r *byteReader) (*api.ListOffsetsRequest, error) {
@@ -1424,6 +1476,142 @@ func decodeBrokerHeartbeatResponse(r *byteReader) (*api.BrokerHeartbeatResponse,
 		ErrorCode:    api.ErrorCode(code),
 		ControllerID: ctrl,
 		Fenced:       fenced,
+	}, nil
+}
+
+func decodeOffsetForLeaderEpochRequest(r *byteReader) (*api.OffsetForLeaderEpochRequest, error) {
+	tCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]api.OffsetForLeaderEpochTopic, tCount)
+	for i := 0; i < tCount; i++ {
+		topic, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		pCount, err := r.readArrayLen(8)
+		if err != nil {
+			return nil, err
+		}
+		parts := make([]api.OffsetForLeaderEpochPartition, pCount)
+		for j := 0; j < pCount; j++ {
+			pid, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			epoch, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			parts[j] = api.OffsetForLeaderEpochPartition{Partition: pid, LeaderEpoch: epoch}
+		}
+		topics[i] = api.OffsetForLeaderEpochTopic{Topic: topic, Partitions: parts}
+	}
+	return &api.OffsetForLeaderEpochRequest{Topics: topics}, nil
+}
+
+func decodeOffsetForLeaderEpochResponse(r *byteReader) (*api.OffsetForLeaderEpochResponse, error) {
+	tCount, err := r.readArrayLen(6)
+	if err != nil {
+		return nil, err
+	}
+	topics := make([]api.OffsetForLeaderEpochTopicResult, tCount)
+	for i := 0; i < tCount; i++ {
+		topic, err := r.readString()
+		if err != nil {
+			return nil, err
+		}
+		pCount, err := r.readArrayLen(18)
+		if err != nil {
+			return nil, err
+		}
+		parts := make([]api.OffsetForLeaderEpochPartitionResult, pCount)
+		for j := 0; j < pCount; j++ {
+			pid, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			code, err := r.readInt16Err()
+			if err != nil {
+				return nil, err
+			}
+			epoch, err := r.readInt32Err()
+			if err != nil {
+				return nil, err
+			}
+			endOff, err := r.readInt64Err()
+			if err != nil {
+				return nil, err
+			}
+			parts[j] = api.OffsetForLeaderEpochPartitionResult{
+				Partition:   pid,
+				ErrorCode:   api.ErrorCode(code),
+				LeaderEpoch: epoch,
+				EndOffset:   endOff,
+			}
+		}
+		topics[i] = api.OffsetForLeaderEpochTopicResult{Topic: topic, Partitions: parts}
+	}
+	return &api.OffsetForLeaderEpochResponse{Topics: topics}, nil
+}
+
+func decodeAlterPartitionRequest(r *byteReader) (*api.AlterPartitionRequest, error) {
+	topic, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	pid, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	epoch, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	n, err := r.readArrayLen(4)
+	if err != nil {
+		return nil, err
+	}
+	isr := make([]int32, n)
+	for i := 0; i < n; i++ {
+		isr[i], err = r.readInt32Err()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &api.AlterPartitionRequest{Topic: topic, Partition: pid, LeaderEpoch: epoch, NewISR: isr}, nil
+}
+
+func decodeAlterPartitionResponse(r *byteReader) (*api.AlterPartitionResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	ctrl, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	epoch, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	n, err := r.readArrayLen(4)
+	if err != nil {
+		return nil, err
+	}
+	isr := make([]int32, n)
+	for i := 0; i < n; i++ {
+		isr[i], err = r.readInt32Err()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &api.AlterPartitionResponse{
+		ErrorCode:    api.ErrorCode(code),
+		ControllerID: ctrl,
+		LeaderEpoch:  epoch,
+		ISR:          isr,
 	}, nil
 }
 

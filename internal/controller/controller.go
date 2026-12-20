@@ -272,6 +272,89 @@ func (c *Controller) CreateTopic(ctx context.Context, name string, numPartitions
 	return api.CreateTopicResult{Name: name, ErrorCode: api.ErrNone}
 }
 
+// AlterPartition updates a partition's ISR set through Raft if LeaderEpoch matches.
+func (c *Controller) AlterPartition(ctx context.Context, req *api.AlterPartitionRequest) *api.AlterPartitionResponse {
+	_, role, leaderID := c.raft.Status()
+	if role != raft.RoleLeader {
+		return &api.AlterPartitionResponse{
+			ErrorCode:    api.ErrNotController,
+			ControllerID: leaderID,
+		}
+	}
+	if len(req.NewISR) == 0 {
+		return &api.AlterPartitionResponse{
+			ErrorCode:    api.ErrInvalidRequest,
+			ControllerID: c.cfg.NodeID,
+		}
+	}
+
+	c.mu.RLock()
+	tInfo, ok := c.image.Topics[req.Topic]
+	if !ok {
+		c.mu.RUnlock()
+		return &api.AlterPartitionResponse{
+			ErrorCode:    api.ErrUnknownTopicOrPartition,
+			ControllerID: c.cfg.NodeID,
+		}
+	}
+	pInfo, ok := tInfo.Partitions[req.Partition]
+	if !ok {
+		c.mu.RUnlock()
+		return &api.AlterPartitionResponse{
+			ErrorCode:    api.ErrUnknownTopicOrPartition,
+			ControllerID: c.cfg.NodeID,
+		}
+	}
+	if pInfo.LeaderEpoch != req.LeaderEpoch {
+		ep := pInfo.LeaderEpoch
+		isr := append([]int32(nil), pInfo.ISR...)
+		c.mu.RUnlock()
+		return &api.AlterPartitionResponse{
+			ErrorCode:    api.ErrFencedLeaderEpoch,
+			ControllerID: c.cfg.NodeID,
+			LeaderEpoch:  ep,
+			ISR:          isr,
+		}
+	}
+	curLeader := pInfo.Leader
+	c.mu.RUnlock()
+
+	payload, err := encodeCommand(Command{
+		Type: cmdTypeAlterPartition,
+		AlterPartition: &CmdAlterPartition{
+			Topic:       req.Topic,
+			Partition:   req.Partition,
+			LeaderEpoch: req.LeaderEpoch,
+			NewLeader:   curLeader,
+			NewISR:      append([]int32(nil), req.NewISR...),
+		},
+	})
+	if err != nil {
+		return &api.AlterPartitionResponse{ErrorCode: api.ErrUnknownServerError, ControllerID: c.cfg.NodeID}
+	}
+
+	idx, err := c.raft.Propose(ctx, payload)
+	if err != nil {
+		code := api.ErrUnknownServerError
+		if errors.Is(err, raft.ErrNotLeader) {
+			code = api.ErrNotController
+		}
+		return &api.AlterPartitionResponse{ErrorCode: code, ControllerID: c.LeaderID()}
+	}
+	if err := c.waitApplied(ctx, idx); err != nil {
+		return &api.AlterPartitionResponse{ErrorCode: api.ErrUnknownServerError, ControllerID: c.LeaderID()}
+	}
+
+	img := c.Image()
+	updated := img.Topics[req.Topic].Partitions[req.Partition]
+	return &api.AlterPartitionResponse{
+		ErrorCode:    api.ErrNone,
+		ControllerID: c.cfg.NodeID,
+		LeaderEpoch:  updated.LeaderEpoch,
+		ISR:          append([]int32(nil), updated.ISR...),
+	}
+}
+
 func (c *Controller) candidateBrokersLocked() []int32 {
 	var alive []int32
 	for id, b := range c.image.Brokers {

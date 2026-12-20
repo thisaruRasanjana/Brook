@@ -72,6 +72,7 @@ func TestRequestRoundTripAllAPIs(t *testing.T) {
 			name: "Fetch",
 			hdr:  api.RequestHeader{APIKey: api.APIFetch, APIVersion: 0, CorrelationID: 5, ClientID: "cons"},
 			req: &api.FetchRequest{
+				ReplicaID: -1,
 				MaxWaitMs: 500,
 				MinBytes:  1,
 				MaxBytes:  1024 * 1024,
@@ -160,6 +161,20 @@ func TestRequestRoundTripAllAPIs(t *testing.T) {
 			name: "BrokerHeartbeat",
 			hdr:  api.RequestHeader{APIKey: api.APIBrokerHeartbeat, APIVersion: 0, CorrelationID: 15, ClientID: "b1"},
 			req:  &api.BrokerHeartbeatRequest{NodeID: 1, BrokerEpoch: 42},
+		},
+		{
+			name: "OffsetForLeaderEpoch",
+			hdr:  api.RequestHeader{APIKey: api.APIOffsetForLeaderEpoch, APIVersion: 0, CorrelationID: 16, ClientID: "b2"},
+			req: &api.OffsetForLeaderEpochRequest{
+				Topics: []api.OffsetForLeaderEpochTopic{
+					{Topic: "events", Partitions: []api.OffsetForLeaderEpochPartition{{Partition: 0, LeaderEpoch: 2}}},
+				},
+			},
+		},
+		{
+			name: "AlterPartition",
+			hdr:  api.RequestHeader{APIKey: api.APIAlterPartition, APIVersion: 0, CorrelationID: 17, ClientID: "b1"},
+			req:  &api.AlterPartitionRequest{Topic: "events", Partition: 0, LeaderEpoch: 2, NewISR: []int32{1, 2}},
 		},
 	}
 
@@ -365,6 +380,20 @@ func TestResponseRoundTripAllAPIs(t *testing.T) {
 			name:   "BrokerHeartbeat",
 			corrID: 26,
 			resp:   &api.BrokerHeartbeatResponse{ErrorCode: api.ErrNone, ControllerID: 2, Fenced: false},
+		},
+		{
+			name:   "OffsetForLeaderEpoch",
+			corrID: 27,
+			resp: &api.OffsetForLeaderEpochResponse{
+				Topics: []api.OffsetForLeaderEpochTopicResult{
+					{Topic: "events", Partitions: []api.OffsetForLeaderEpochPartitionResult{{Partition: 0, ErrorCode: api.ErrNone, LeaderEpoch: 2, EndOffset: 100}}},
+				},
+			},
+		},
+		{
+			name:   "AlterPartition",
+			corrID: 28,
+			resp:   &api.AlterPartitionResponse{ErrorCode: api.ErrNone, ControllerID: 1, LeaderEpoch: 2, ISR: []int32{1, 2}},
 		},
 	}
 

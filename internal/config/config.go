@@ -28,6 +28,8 @@ type Config struct {
 	MaxFrameSize             int32        `yaml:"max.frame.size"`
 	DefaultPartitions        int32        `yaml:"default.partitions"`
 	DefaultReplicationFactor int16        `yaml:"default.replication.factor"`
+	MinInsyncReplicas        int          `yaml:"min.insync.replicas"`
+	ReplicaLagTimeMaxMs      int64        `yaml:"replica.lag.time.max.ms"`
 	BrokerSessionTimeoutMs   int64        `yaml:"broker.session.timeout.ms"`
 	SegmentBytes             int64        `yaml:"segment.bytes"`
 	SegmentMs                int64        `yaml:"segment.ms"`
@@ -56,6 +58,8 @@ func Defaults() *Config {
 		MaxFrameSize:             16 * 1024 * 1024,
 		DefaultPartitions:        1,
 		DefaultReplicationFactor: 1,
+		MinInsyncReplicas:        1,
+		ReplicaLagTimeMaxMs:      1500,
 		BrokerSessionTimeoutMs:   2000,
 		SegmentBytes:             64 * 1024 * 1024,
 		SegmentMs:                7 * 24 * 3600 * 1000,

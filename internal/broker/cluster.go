@@ -3,17 +3,20 @@ package broker
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"time"
 
 	"github.com/brook/internal/api"
+	"github.com/brook/internal/batch"
 	"github.com/brook/internal/controller"
 	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
+	"github.com/brook/internal/replication"
 )
 
-// NotifyMetadataUpdate signals the broker to reconcile local partition logs with the latest
-// controller MetadataImage. Intended to be wired into controller.Config.OnUpdate.
+// NotifyMetadataUpdate signals the broker to reconcile local partition logs and replication
+// state with the latest controller MetadataImage.
 func (b *Broker) NotifyMetadataUpdate(img controller.MetadataImage) {
 	_ = b.applyMetadataImage(img)
 	select {
@@ -23,14 +26,19 @@ func (b *Broker) NotifyMetadataUpdate(img controller.MetadataImage) {
 }
 
 func (b *Broker) applyMetadataImage(img controller.MetadataImage) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	now := time.Now()
+	var (
+		followerTargets []replication.FollowerTarget
+		changed         bool
+	)
 
+	b.mu.Lock()
 	if b.closed {
+		b.mu.Unlock()
 		return nil
 	}
 
-	changed := false
+	ledNow := make(map[topicPartition]struct{})
 	for name, tInfo := range img.Topics {
 		if name == group.OffsetsTopicName {
 			continue
@@ -60,23 +68,67 @@ func (b *Broker) applyMetadataImage(img controller.MetadataImage) error {
 		}
 
 		for pid, pInfo := range tInfo.Partitions {
-			if ts.partitions[pid] != nil {
-				continue
-			}
 			if !containsNode(pInfo.Replicas, b.cfg.NodeID) {
+				if b.replicaTracker != nil {
+					b.replicaTracker.RemovePartition(name, pid)
+				}
 				continue
 			}
-			pl, err := log.Open(partitionDir(b.cfg.DataDir, name, pid), b.cfg.LogConfig)
-			if err != nil {
-				return fmt.Errorf("broker: open replica %s-%d: %w", name, pid, err)
+
+			pl := ts.partitions[pid]
+			if pl == nil {
+				var err error
+				pl, err = log.Open(partitionDir(b.cfg.DataDir, name, pid), b.cfg.LogConfig)
+				if err != nil {
+					b.mu.Unlock()
+					return fmt.Errorf("broker: open replica %s-%d: %w", name, pid, err)
+				}
+				ts.partitions[pid] = pl
 			}
-			ts.partitions[pid] = pl
+
+			if pInfo.Leader == b.cfg.NodeID {
+				tp := topicPartition{topic: name, partition: pid}
+				ledNow[tp] = struct{}{}
+				if b.replicaTracker != nil {
+					prevHW := b.replicaTracker.HighWatermark(name, pid, pl.LEO())
+					b.replicaTracker.SyncPartition(name, pid, pInfo.LeaderEpoch, pInfo.Replicas, pInfo.ISR, pl.LEO(), now)
+					newHW := b.replicaTracker.HighWatermark(name, pid, pl.LEO())
+					if newHW > prevHW {
+						b.hwPurgatory.notify(tp)
+						b.purgatory.notify(tp)
+					}
+				}
+			} else if pInfo.Leader > 0 {
+				if b.replicaTracker != nil {
+					b.replicaTracker.RemovePartition(name, pid)
+				}
+				leaderAddr := b.peerBrokerAddrFromImage(img, pInfo.Leader)
+				if leaderAddr != "" {
+					followerTargets = append(followerTargets, replication.FollowerTarget{
+						Topic:       name,
+						Partition:   pid,
+						LeaderID:    pInfo.Leader,
+						LeaderAddr:  leaderAddr,
+						LeaderEpoch: pInfo.LeaderEpoch,
+						Log:         pl,
+					})
+				}
+			} else if b.replicaTracker != nil {
+				b.replicaTracker.RemovePartition(name, pid)
+			}
 		}
 	}
 
 	if changed {
 		_ = b.persistManifestLocked()
 	}
+	fetcher := b.fetcher
+	b.mu.Unlock()
+
+	if fetcher != nil {
+		fetcher.Reconcile(followerTargets)
+	}
+	_ = ledNow
 	return nil
 }
 
@@ -101,8 +153,20 @@ func (b *Broker) clusterLoop() {
 	defer ticker.Stop()
 
 	tryStep := func() {
-		// Keep local replicas synced with applied controller state.
 		_ = b.applyMetadataImage(b.controller.Image())
+
+		if b.replicaTracker != nil {
+			changes := b.replicaTracker.FindLaggingFollowers(time.Now(), b.cfg.ReplicaLagTimeMax, func(topic string, pid int32) (int64, bool) {
+				pl := b.getPartitionLog(topic, pid)
+				if pl == nil {
+					return 0, false
+				}
+				return pl.LEO(), true
+			})
+			for _, ch := range changes {
+				b.proposeISRChangeAsync(ch)
+			}
+		}
 
 		leaderID := b.controller.LeaderID()
 		if leaderID == 0 {
@@ -139,7 +203,6 @@ func (b *Broker) clusterLoop() {
 		}
 		hbResp := resp.(*api.BrokerHeartbeatResponse)
 		if hbResp.ErrorCode == api.ErrNotController {
-			// Re-register or heartbeat against new controller on next cycle.
 			return
 		}
 		if hbResp.ErrorCode != api.ErrNone || hbResp.Fenced {
@@ -160,6 +223,22 @@ func (b *Broker) clusterLoop() {
 	}
 }
 
+func (b *Broker) proposeISRChangeAsync(ch replication.ISRChange) {
+	if b.controller == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = b.sendToController(ctx, &api.AlterPartitionRequest{
+			Topic:       ch.Topic,
+			Partition:   ch.Partition,
+			LeaderEpoch: ch.LeaderEpoch,
+			NewISR:      ch.NewISR,
+		})
+	}()
+}
+
 func (b *Broker) sendToController(ctx context.Context, req api.Request) (api.Response, error) {
 	if b.controller.IsLeader() {
 		switch r := req.(type) {
@@ -169,6 +248,8 @@ func (b *Broker) sendToController(ctx context.Context, req api.Request) (api.Res
 			return b.controller.HeartbeatBroker(r), nil
 		case *api.CreateTopicsRequest:
 			return b.createTopicsAsController(ctx, r), nil
+		case *api.AlterPartitionRequest:
+			return b.controller.AlterPartition(ctx, r), nil
 		}
 	}
 
@@ -183,17 +264,20 @@ func (b *Broker) sendToController(ctx context.Context, req api.Request) (api.Res
 	return b.cfg.PeerCall(ctx, addr, req)
 }
 
-func (b *Broker) peerBrokerAddr(nodeID int32) string {
+func (b *Broker) peerBrokerAddrFromImage(img controller.MetadataImage, nodeID int32) string {
 	if b.cfg.PeerAddrs != nil {
 		if addr, ok := b.cfg.PeerAddrs[nodeID]; ok && addr != "" {
 			return addr
 		}
 	}
-	img := b.controller.Image()
 	if info, ok := img.Brokers[nodeID]; ok && info.Host != "" && info.Port > 0 {
 		return fmt.Sprintf("%s:%d", info.Host, info.Port)
 	}
 	return ""
+}
+
+func (b *Broker) peerBrokerAddr(nodeID int32) string {
+	return b.peerBrokerAddrFromImage(b.controller.Image(), nodeID)
 }
 
 func (b *Broker) createTopicsAsController(ctx context.Context, req *api.CreateTopicsRequest) *api.CreateTopicsResponse {
@@ -221,7 +305,6 @@ func (b *Broker) createTopicsAsController(ctx context.Context, req *api.CreateTo
 }
 
 func (b *Broker) handleClusterCreateTopics(ctx context.Context, req *api.CreateTopicsRequest) *api.CreateTopicsResponse {
-	// Retry forwarding across brief controller elections until ctx expires.
 	deadlineCtx := ctx
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -245,7 +328,6 @@ func (b *Broker) handleClusterCreateTopics(ctx context.Context, req *api.CreateT
 				}
 			}
 			if !retryNotController {
-				// Wait briefly for the local Raft applyLoop to apply created topics.
 				for _, res := range ctResp.Topics {
 					if res.ErrorCode == api.ErrNone {
 						b.waitTopicApplied(deadlineCtx, res.Name)
@@ -288,7 +370,6 @@ func (b *Broker) waitTopicApplied(ctx context.Context, topic string) {
 func (b *Broker) handleClusterMetadata(req *api.MetadataRequest) *api.MetadataResponse {
 	img := b.controller.Image()
 
-	// Collect unfenced registered brokers; fall back to local broker if none registered yet.
 	var brokers []api.BrokerMetadata
 	var brokerIDs []int32
 	for id, br := range img.Brokers {
@@ -362,6 +443,48 @@ func (b *Broker) handleClusterMetadata(req *api.MetadataRequest) *api.MetadataRe
 	}
 }
 
+func (b *Broker) handleOffsetForLeaderEpoch(req *api.OffsetForLeaderEpochRequest) *api.OffsetForLeaderEpochResponse {
+	resp := &api.OffsetForLeaderEpochResponse{
+		Topics: make([]api.OffsetForLeaderEpochTopicResult, len(req.Topics)),
+	}
+	for ti, tReq := range req.Topics {
+		tRes := api.OffsetForLeaderEpochTopicResult{
+			Topic:      tReq.Topic,
+			Partitions: make([]api.OffsetForLeaderEpochPartitionResult, len(tReq.Partitions)),
+		}
+		for pi, pReq := range tReq.Partitions {
+			if errCode := b.checkPartitionLeader(tReq.Topic, pReq.Partition); errCode != api.ErrNone {
+				tRes.Partitions[pi] = api.OffsetForLeaderEpochPartitionResult{
+					Partition:   pReq.Partition,
+					ErrorCode:   errCode,
+					LeaderEpoch: -1,
+					EndOffset:   -1,
+				}
+				continue
+			}
+			pl := b.getPartitionLog(tReq.Topic, pReq.Partition)
+			if pl == nil {
+				tRes.Partitions[pi] = api.OffsetForLeaderEpochPartitionResult{
+					Partition:   pReq.Partition,
+					ErrorCode:   api.ErrUnknownTopicOrPartition,
+					LeaderEpoch: -1,
+					EndOffset:   -1,
+				}
+				continue
+			}
+			resolvedEpoch, endOff := pl.EndOffsetForEpoch(pReq.LeaderEpoch)
+			tRes.Partitions[pi] = api.OffsetForLeaderEpochPartitionResult{
+				Partition:   pReq.Partition,
+				ErrorCode:   api.ErrNone,
+				LeaderEpoch: resolvedEpoch,
+				EndOffset:   endOff,
+			}
+		}
+		resp.Topics[ti] = tRes
+	}
+	return resp
+}
+
 func (b *Broker) checkPartitionLeader(topic string, partition int32) api.ErrorCode {
 	if b.controller == nil || topic == group.OffsetsTopicName {
 		return api.ErrNone
@@ -379,6 +502,58 @@ func (b *Broker) checkPartitionLeader(topic string, partition int32) api.ErrorCo
 		return api.ErrNotLeaderForPartition
 	}
 	return api.ErrNone
+}
+
+func (b *Broker) partitionMeta(topic string, partition int32) (leaderEpoch int32, isrLen int, hasMeta bool) {
+	if b.controller == nil || topic == group.OffsetsTopicName {
+		return 0, 1, false
+	}
+	img := b.controller.Image()
+	tInfo, ok := img.Topics[topic]
+	if !ok {
+		return 0, 0, false
+	}
+	pInfo, ok := tInfo.Partitions[partition]
+	if !ok {
+		return 0, 0, false
+	}
+	return pInfo.LeaderEpoch, len(pInfo.ISR), true
+}
+
+func trimFileRangeToHW(segPath string, startPos, totalBytes, hw int64) (int64, int64) {
+	f, err := os.Open(segPath)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+
+	var (
+		pos       = startPos
+		endPos    = startPos + totalBytes
+		keptBytes int64
+		keptRecs  int64
+		hdrBuf    [batch.HeaderSize]byte
+	)
+	for pos+batch.HeaderSize <= endPos {
+		if _, err := f.ReadAt(hdrBuf[:], pos); err != nil {
+			break
+		}
+		hdr, err := batch.ParseHeader(hdrBuf[:])
+		if err != nil {
+			break
+		}
+		if hdr.NextOffset() > hw {
+			break
+		}
+		sz := int64(hdr.TotalSize())
+		if pos+sz > endPos {
+			break
+		}
+		keptBytes += sz
+		keptRecs += int64(hdr.RecordCount)
+		pos += sz
+	}
+	return keptBytes, keptRecs
 }
 
 func containsNode(nodes []int32, id int32) bool {
