@@ -10,21 +10,23 @@ import (
 type APIKey int16
 
 const (
-	APIProduce            APIKey = 0
-	APIFetch              APIKey = 1
-	APIListOffsets        APIKey = 2
-	APIMetadata           APIKey = 3
-	APIOffsetCommit       APIKey = 8
-	APIOffsetFetch        APIKey = 9
-	APIFindCoordinator    APIKey = 10
-	APIJoinGroup          APIKey = 11
-	APIHeartbeat          APIKey = 12
-	APILeaveGroup         APIKey = 13
-	APISyncGroup          APIKey = 14
-	APIApiVersions        APIKey = 18
-	APICreateTopics       APIKey = 19
-	APIBrokerRegistration APIKey = 62
-	APIBrokerHeartbeat    APIKey = 63
+	APIProduce              APIKey = 0
+	APIFetch                APIKey = 1
+	APIListOffsets          APIKey = 2
+	APIMetadata             APIKey = 3
+	APIOffsetCommit         APIKey = 8
+	APIOffsetFetch          APIKey = 9
+	APIFindCoordinator      APIKey = 10
+	APIJoinGroup            APIKey = 11
+	APIHeartbeat            APIKey = 12
+	APILeaveGroup           APIKey = 13
+	APISyncGroup            APIKey = 14
+	APIApiVersions          APIKey = 18
+	APICreateTopics         APIKey = 19
+	APIOffsetForLeaderEpoch APIKey = 23
+	APIAlterPartition       APIKey = 56
+	APIBrokerRegistration   APIKey = 62
+	APIBrokerHeartbeat      APIKey = 63
 )
 
 // String returns the canonical name of the API key.
@@ -56,6 +58,10 @@ func (k APIKey) String() string {
 		return "ApiVersions"
 	case APICreateTopics:
 		return "CreateTopics"
+	case APIOffsetForLeaderEpoch:
+		return "OffsetForLeaderEpoch"
+	case APIAlterPartition:
+		return "AlterPartition"
 	case APIBrokerRegistration:
 		return "BrokerRegistration"
 	case APIBrokerHeartbeat:
@@ -246,7 +252,9 @@ type FetchTopic struct {
 }
 
 // FetchRequest reads batches from one or more partitions, optionally long-polling.
+// ReplicaID is -1 for regular consumers and >= 0 for replica followers.
 type FetchRequest struct {
+	ReplicaID int32
 	MaxWaitMs int32
 	MinBytes  int32
 	MaxBytes  int32
@@ -568,3 +576,67 @@ type BrokerHeartbeatResponse struct {
 }
 
 func (*BrokerHeartbeatResponse) APIKey() APIKey { return APIBrokerHeartbeat }
+
+// --- OffsetForLeaderEpoch ---
+
+// OffsetForLeaderEpochPartition queries the end offset of a partition leader epoch.
+type OffsetForLeaderEpochPartition struct {
+	Partition   int32
+	LeaderEpoch int32
+}
+
+// OffsetForLeaderEpochTopic groups epoch queries for a topic.
+type OffsetForLeaderEpochTopic struct {
+	Topic      string
+	Partitions []OffsetForLeaderEpochPartition
+}
+
+// OffsetForLeaderEpochRequest queries end offsets for leader epochs to truncate divergent suffixes.
+type OffsetForLeaderEpochRequest struct {
+	Topics []OffsetForLeaderEpochTopic
+}
+
+func (*OffsetForLeaderEpochRequest) APIKey() APIKey { return APIOffsetForLeaderEpoch }
+
+// OffsetForLeaderEpochPartitionResult reports the resolved epoch and end offset.
+type OffsetForLeaderEpochPartitionResult struct {
+	Partition   int32
+	ErrorCode   ErrorCode
+	LeaderEpoch int32
+	EndOffset   int64
+}
+
+// OffsetForLeaderEpochTopicResult groups epoch query results for a topic.
+type OffsetForLeaderEpochTopicResult struct {
+	Topic      string
+	Partitions []OffsetForLeaderEpochPartitionResult
+}
+
+// OffsetForLeaderEpochResponse returns resolved end offsets per topic-partition.
+type OffsetForLeaderEpochResponse struct {
+	Topics []OffsetForLeaderEpochTopicResult
+}
+
+func (*OffsetForLeaderEpochResponse) APIKey() APIKey { return APIOffsetForLeaderEpoch }
+
+// --- AlterPartition ---
+
+// AlterPartitionRequest updates a partition's ISR set on the active controller.
+type AlterPartitionRequest struct {
+	Topic       string
+	Partition   int32
+	LeaderEpoch int32
+	NewISR      []int32
+}
+
+func (*AlterPartitionRequest) APIKey() APIKey { return APIAlterPartition }
+
+// AlterPartitionResponse reports the committed ISR and leader epoch.
+type AlterPartitionResponse struct {
+	ErrorCode    ErrorCode
+	ControllerID int32
+	LeaderEpoch  int32
+	ISR          []int32
+}
+
+func (*AlterPartitionResponse) APIKey() APIKey { return APIAlterPartition }

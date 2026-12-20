@@ -505,6 +505,28 @@ func (l *Log) LeaderEpochs() []EpochEntry {
 	return out
 }
 
+// EndOffsetForEpoch resolves the exclusive end offset for leader epoch based on the
+// persisted leader-epoch-checkpoint entries. If no epochs are recorded yet, it returns
+// (-1, l.LEO()).
+func (l *Log) EndOffsetForEpoch(epoch int32) (int32, int64) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if len(l.leaderEpochs) == 0 {
+		return -1, l.leo
+	}
+	for i, e := range l.leaderEpochs {
+		if e.Epoch > epoch {
+			if i == 0 {
+				return -1, e.StartOffset
+			}
+			return l.leaderEpochs[i-1].Epoch, e.StartOffset
+		}
+	}
+	last := l.leaderEpochs[len(l.leaderEpochs)-1]
+	return last.Epoch, l.leo
+}
+
 // Sync flushes the active segment and updates the recovery-point checkpoint.
 func (l *Log) Sync() error {
 	l.mu.Lock()

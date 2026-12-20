@@ -301,6 +301,7 @@ func (c *Client) Fetch(ctx context.Context, topic string, partition int32, offse
 		maxBytes = 1024 * 1024
 	}
 	resp, err := c.do(ctx, maxWait, &api.FetchRequest{
+		ReplicaID: -1,
 		MaxWaitMs: int32(maxWait.Milliseconds()),
 		MinBytes:  minBytes,
 		MaxBytes:  maxBytes,
