@@ -364,6 +364,21 @@ func (c *Client) Fetch(ctx context.Context, topic string, partition int32, offse
 	return out, nil
 }
 
+// Call sends an internal/protocol-agnostic api.Request and returns the decoded response.
+func (c *Client) Call(ctx context.Context, req api.Request) (api.Response, error) {
+	return c.do(ctx, 0, req)
+}
+
+// CallAddr dials addr, executes a single request, and closes the connection.
+func CallAddr(ctx context.Context, addr string, req api.Request, opts ...Option) (api.Response, error) {
+	c, err := Dial(ctx, addr, opts...)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return c.Call(ctx, req)
+}
+
 func (c *Client) do(ctx context.Context, extraWait time.Duration, req api.Request) (api.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

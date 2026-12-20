@@ -22,7 +22,8 @@ func SupportedVersion(key api.APIKey, version int16) bool {
 	case api.APIProduce, api.APIFetch, api.APIListOffsets, api.APIMetadata,
 		api.APIOffsetCommit, api.APIOffsetFetch, api.APIFindCoordinator,
 		api.APIJoinGroup, api.APIHeartbeat, api.APILeaveGroup, api.APISyncGroup,
-		api.APIApiVersions, api.APICreateTopics:
+		api.APIApiVersions, api.APICreateTopics,
+		api.APIBrokerRegistration, api.APIBrokerHeartbeat:
 		return true
 	default:
 		return false
@@ -90,6 +91,10 @@ func DecodeRequest(frame []byte) (api.RequestHeader, api.Request, error) {
 		req, err = decodeOffsetCommitRequest(&r)
 	case api.APIOffsetFetch:
 		req, err = decodeOffsetFetchRequest(&r)
+	case api.APIBrokerRegistration:
+		req, err = decodeBrokerRegistrationRequest(&r)
+	case api.APIBrokerHeartbeat:
+		req, err = decodeBrokerHeartbeatRequest(&r)
 	default:
 		return hdr, nil, fmt.Errorf("%w: key=%d", ErrUnsupportedAPI, hdr.APIKey)
 	}
@@ -216,6 +221,13 @@ func EncodeRequest(hdr api.RequestHeader, req api.Request) ([]byte, error) {
 				w.writeInt32(pid)
 			}
 		}
+	case *api.BrokerRegistrationRequest:
+		w.writeInt32(r.NodeID)
+		w.writeString(r.Host)
+		w.writeInt32(r.Port)
+	case *api.BrokerHeartbeatRequest:
+		w.writeInt32(r.NodeID)
+		w.writeInt64(r.BrokerEpoch)
 	default:
 		return nil, fmt.Errorf("%w: unknown request type %T", ErrUnsupportedAPI, req)
 	}
@@ -342,6 +354,18 @@ func WriteResponse(dst io.Writer, correlationID int32, resp api.Response) error 
 				w.writeNullableString(p.Metadata)
 				w.writeInt16(int16(p.ErrorCode))
 			}
+		}
+	case *api.BrokerRegistrationResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeInt32(r.ControllerID)
+		w.writeInt64(r.BrokerEpoch)
+	case *api.BrokerHeartbeatResponse:
+		w.writeInt16(int16(r.ErrorCode))
+		w.writeInt32(r.ControllerID)
+		if r.Fenced {
+			w.buf = append(w.buf, 1)
+		} else {
+			w.buf = append(w.buf, 0)
 		}
 	default:
 		return fmt.Errorf("%w: unknown response type %T", ErrUnsupportedAPI, resp)
@@ -486,6 +510,10 @@ func DecodeResponse(apiKey api.APIKey, frame []byte) (int32, api.Response, error
 		resp, err = decodeOffsetCommitResponse(&r)
 	case api.APIOffsetFetch:
 		resp, err = decodeOffsetFetchResponse(&r)
+	case api.APIBrokerRegistration:
+		resp, err = decodeBrokerRegistrationResponse(&r)
+	case api.APIBrokerHeartbeat:
+		resp, err = decodeBrokerHeartbeatResponse(&r)
 	default:
 		return corrID, nil, fmt.Errorf("%w: unknown APIKey %d", ErrUnsupportedAPI, apiKey)
 	}
@@ -1328,6 +1356,75 @@ func decodeOffsetFetchResponse(r *byteReader) (*api.OffsetFetchResponse, error) 
 		topics[i] = api.OffsetFetchTopicResult{Topic: topic, Partitions: parts}
 	}
 	return &api.OffsetFetchResponse{ErrorCode: api.ErrorCode(code), Topics: topics}, nil
+}
+
+func decodeBrokerRegistrationRequest(r *byteReader) (*api.BrokerRegistrationRequest, error) {
+	nodeID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	host, err := r.readString()
+	if err != nil {
+		return nil, err
+	}
+	port, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	return &api.BrokerRegistrationRequest{NodeID: nodeID, Host: host, Port: port}, nil
+}
+
+func decodeBrokerRegistrationResponse(r *byteReader) (*api.BrokerRegistrationResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	ctrl, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	epoch, err := r.readInt64Err()
+	if err != nil {
+		return nil, err
+	}
+	return &api.BrokerRegistrationResponse{
+		ErrorCode:    api.ErrorCode(code),
+		ControllerID: ctrl,
+		BrokerEpoch:  epoch,
+	}, nil
+}
+
+func decodeBrokerHeartbeatRequest(r *byteReader) (*api.BrokerHeartbeatRequest, error) {
+	nodeID, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	epoch, err := r.readInt64Err()
+	if err != nil {
+		return nil, err
+	}
+	return &api.BrokerHeartbeatRequest{NodeID: nodeID, BrokerEpoch: epoch}, nil
+}
+
+func decodeBrokerHeartbeatResponse(r *byteReader) (*api.BrokerHeartbeatResponse, error) {
+	code, err := r.readInt16Err()
+	if err != nil {
+		return nil, err
+	}
+	ctrl, err := r.readInt32Err()
+	if err != nil {
+		return nil, err
+	}
+	if r.remaining() < 1 {
+		return nil, fmt.Errorf("%w: unexpected EOF reading fenced bool", ErrInvalidFrame)
+	}
+	fenced := r.buf[r.pos] != 0
+	r.pos++
+	return &api.BrokerHeartbeatResponse{
+		ErrorCode:    api.ErrorCode(code),
+		ControllerID: ctrl,
+		Fenced:       fenced,
+	}, nil
 }
 
 // --- low-level bounds-checked byte reader/writer ---

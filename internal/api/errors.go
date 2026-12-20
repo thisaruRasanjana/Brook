@@ -26,7 +26,9 @@ const (
 	ErrUnsupportedVersion        ErrorCode = 35
 	ErrTopicAlreadyExists        ErrorCode = 36
 	ErrInvalidPartitions         ErrorCode = 37
+	ErrNotController             ErrorCode = 41
 	ErrInvalidRequest            ErrorCode = 42
+	ErrFencedLeaderEpoch         ErrorCode = 74
 )
 
 // String returns the canonical name of the error code.
@@ -72,8 +74,12 @@ func (e ErrorCode) String() string {
 		return "TOPIC_ALREADY_EXISTS"
 	case ErrInvalidPartitions:
 		return "INVALID_PARTITIONS"
+	case ErrNotController:
+		return "NOT_CONTROLLER"
 	case ErrInvalidRequest:
 		return "INVALID_REQUEST"
+	case ErrFencedLeaderEpoch:
+		return "FENCED_LEADER_EPOCH"
 	default:
 		return fmt.Sprintf("ERROR_CODE(%d)", int16(e))
 	}

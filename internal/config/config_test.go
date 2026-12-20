@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/brook/internal/config"
@@ -37,6 +38,9 @@ func TestDefaults(t *testing.T) {
 	if cfg.OffsetsTopicPartitions != 4 {
 		t.Errorf("expected OffsetsTopicPartitions 4, got %d", cfg.OffsetsTopicPartitions)
 	}
+	if cfg.DefaultReplicationFactor != 1 || cfg.BrokerSessionTimeoutMs != 2000 {
+		t.Errorf("unexpected cluster defaults: rf=%d timeout=%d", cfg.DefaultReplicationFactor, cfg.BrokerSessionTimeoutMs)
+	}
 }
 
 func TestLoadEmptyPath(t *testing.T) {
@@ -45,7 +49,7 @@ func TestLoadEmptyPath(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	defaults := config.Defaults()
-	if *cfg != *defaults {
+	if !reflect.DeepEqual(cfg, defaults) {
 		t.Errorf("expected loaded empty config to match defaults, got %+v", cfg)
 	}
 }
