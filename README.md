@@ -4,7 +4,7 @@ A lightweight, Kafka-style distributed commit log written in Go.
 
 Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
 
-> **Current Status:** **Phase 4 complete** (single-node TCP broker, native wire protocol, long-poll fetch purgatory, consumer groups with `__consumer_offsets`, Prometheus `/metrics`, opt-in `pprof`, Grafana dashboard, and `brookbench`). Raft metadata consensus, replication, and Kafka wire compatibility are on the roadmap below.
+> **Current Status:** **Phase 5 complete** (single-node and static 3-node KRaft-style cluster with from-scratch Raft metadata consensus, deterministic simulator, broker registration/fencing, and automatic controller failover). Partition data replication, Kafka wire compatibility, and hardening are on the roadmap below.
 
 ---
 
@@ -60,8 +60,8 @@ brook/
     server/            TCP transport listener and ordered request dispatch
     broker/            Partition manager, produce/fetch, purgatory
     group/             Consumer group coordinator, __consumer_offsets, assignors
-    raft/              Raft consensus for metadata (stub)
-    controller/        Metadata state machine (stub)
+    raft/              Raft consensus core, WAL/hard-state storage, TCP transport, simulator
+    controller/        KRaft-style metadata state machine, broker fencing, leader election
     replication/       Follower fetchers, ISR, high watermark (stub)
     metrics/           Prometheus /metrics, /healthz, and opt-in pprof admin server
   pkg/client/          Public Go client library (Client, Producer, Consumer, GroupConsumer)
@@ -84,7 +84,7 @@ brook/
 | **Phase 2** | Native wire protocol, single-node TCP broker, `brookctl`, Go client | Complete | [phase-2.md](docs/phases/phase-2.md) |
 | **Phase 3** | Consumer groups, `__consumer_offsets`, rebalancing, offset commits | Complete | [phase-3.md](docs/phases/phase-3.md) |
 | **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Complete | [phase-4.md](docs/phases/phase-4.md) |
-| **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Planned | — |
+| **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Complete | [phase-5.md](docs/phases/phase-5.md) |
 | **Phase 6** | Partition replication, ISR tracking, high watermark, `acks=all` | Planned | — |
 | **Phase 7** | Kafka wire-protocol compatibility & client matrix tests | Planned | — |
 | **Phase 8** | Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak tests, release | Planned | — |
@@ -158,9 +158,11 @@ Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1
   - [ADR 002: RecordBatch v2 Layout and Log Engine Defaults](docs/adr/002-record-batch-and-log-defaults.md)
   - [ADR 003: Native Wire Protocol and File-Range Streaming](docs/adr/003-native-wire-protocol.md)
   - [ADR 004: Prometheus Client Library (`client_golang`)](docs/adr/004-prometheus-metrics.md)
+  - [ADR 005: Raft Consensus and KRaft-Style Metadata Controller](docs/adr/005-raft-consensus.md)
 - **Phase Reports:**
   - [Phase 0: Foundations](docs/phases/phase-0.md)
   - [Phase 1: Log Engine and Batch Codec](docs/phases/phase-1.md)
   - [Phase 2: Native Protocol and Single-Node Broker](docs/phases/phase-2.md)
   - [Phase 3: Consumer Groups and Committed Offsets](docs/phases/phase-3.md)
   - [Phase 4: Observability and First Benchmarks](docs/phases/phase-4.md)
+  - [Phase 5: Raft and Controller](docs/phases/phase-5.md)

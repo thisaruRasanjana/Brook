@@ -8,19 +8,24 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/brook/internal/api"
 	"github.com/brook/internal/broker"
 	"github.com/brook/internal/config"
+	"github.com/brook/internal/controller"
 	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
 	"github.com/brook/internal/metrics"
+	"github.com/brook/internal/raft"
 	"github.com/brook/internal/server"
+	"github.com/brook/pkg/client"
 )
 
 var (
-	version   = "0.1.0-dev (phase-4)"
+	version   = "0.1.0-dev (phase-5)"
 	buildTime = "unknown"
 )
 
@@ -77,18 +82,91 @@ func main() {
 	groupCfg.MinSessionTimeout = time.Duration(cfg.GroupMinSessionTimeoutMs) * time.Millisecond
 	groupCfg.MaxSessionTimeout = time.Duration(cfg.GroupMaxSessionTimeoutMs) * time.Millisecond
 
+	sessionTimeout := time.Duration(cfg.BrokerSessionTimeoutMs) * time.Millisecond
+	if sessionTimeout <= 0 {
+		sessionTimeout = 2 * time.Second
+	}
+
+	var (
+		raftNode *raft.Node
+		ctrl     *controller.Controller
+		peerMap  map[int32]string
+		peerCall broker.PeerCaller
+	)
+
+	if len(cfg.ClusterPeers) > 0 {
+		peers := make([]int32, 0, len(cfg.ClusterPeers))
+		raftAddrs := make(map[int32]string, len(cfg.ClusterPeers))
+		peerMap = make(map[int32]string, len(cfg.ClusterPeers))
+		for _, p := range cfg.ClusterPeers {
+			peers = append(peers, p.NodeID)
+			raftAddrs[p.NodeID] = p.RaftAddr
+			peerMap[p.NodeID] = p.Addr
+		}
+
+		raftListen := cfg.RaftAddr
+		if raftListen == "" {
+			raftListen = raftAddrs[cfg.NodeID]
+		}
+		st, err := raft.OpenFileStorage(filepath.Join(cfg.DataDir, "raft"))
+		if err != nil {
+			logger.Error("failed to open raft storage", "err", err)
+			os.Exit(1)
+		}
+		tr, err := raft.NewTCPTransport(cfg.NodeID, raftListen, raftAddrs)
+		if err != nil {
+			_ = st.Close()
+			logger.Error("failed to start raft transport", "err", err)
+			os.Exit(1)
+		}
+		raftNode, err = raft.StartNode(raft.NodeConfig{
+			ID:             cfg.NodeID,
+			Peers:          peers,
+			ElectionTicks:  10,
+			HeartbeatTicks: 2,
+			TickInterval:   50 * time.Millisecond,
+		}, st, tr, nil)
+		if err != nil {
+			_ = tr.Close()
+			_ = st.Close()
+			logger.Error("failed to start raft node", "err", err)
+			os.Exit(1)
+		}
+
+		peerCall = func(ctx context.Context, addr string, req api.Request) (api.Response, error) {
+			return client.CallAddr(ctx, addr, req, client.WithClientID(fmt.Sprintf("broker-%d", cfg.NodeID)))
+		}
+
+		ctrl = controller.Start(controller.Config{
+			NodeID:               cfg.NodeID,
+			ClusterNodes:         peers,
+			BrokerSessionTimeout: sessionTimeout,
+		}, raftNode)
+	}
+
 	b, err := broker.Open(broker.Config{
-		NodeID:                 cfg.NodeID,
-		DataDir:                cfg.DataDir,
-		AdvertisedAddr:         cfg.AdvertisedAddr,
-		ListenAddr:             cfg.ListenAddr,
-		DefaultPartitions:      cfg.DefaultPartitions,
-		OffsetsTopicPartitions: cfg.OffsetsTopicPartitions,
-		LogConfig:              logCfg,
-		GroupConfig:            groupCfg,
-		Metrics:                m,
+		NodeID:                   cfg.NodeID,
+		DataDir:                  cfg.DataDir,
+		AdvertisedAddr:           cfg.AdvertisedAddr,
+		ListenAddr:               cfg.ListenAddr,
+		DefaultPartitions:        cfg.DefaultPartitions,
+		DefaultReplicationFactor: cfg.DefaultReplicationFactor,
+		OffsetsTopicPartitions:   cfg.OffsetsTopicPartitions,
+		BrokerSessionTimeout:     sessionTimeout,
+		LogConfig:                logCfg,
+		GroupConfig:              groupCfg,
+		Metrics:                  m,
+		Controller:               ctrl,
+		PeerAddrs:                peerMap,
+		PeerCall:                 peerCall,
 	})
 	if err != nil {
+		if ctrl != nil {
+			_ = ctrl.Close()
+		}
+		if raftNode != nil {
+			_ = raftNode.Shutdown(context.Background())
+		}
 		logger.Error("failed to open broker", "err", err)
 		os.Exit(1)
 	}
@@ -125,6 +203,7 @@ func main() {
 		"node_id", cfg.NodeID,
 		"listen", cfg.ListenAddr,
 		"admin", cfg.AdminAddr,
+		"cluster_nodes", len(cfg.ClusterPeers),
 		"pprof", pprofEnabled,
 		"data_dir", cfg.DataDir,
 	)
@@ -136,6 +215,12 @@ func main() {
 		if err != nil {
 			logger.Error("server exited with error", "err", err)
 			_ = b.Close()
+			if ctrl != nil {
+				_ = ctrl.Close()
+			}
+			if raftNode != nil {
+				_ = raftNode.Shutdown(context.Background())
+			}
 			os.Exit(1)
 		}
 	case err := <-adminErrCh:
@@ -143,6 +228,12 @@ func main() {
 			logger.Error("admin server exited with error", "err", err)
 			_ = srv.Shutdown(context.Background())
 			_ = b.Close()
+			if ctrl != nil {
+				_ = ctrl.Close()
+			}
+			if raftNode != nil {
+				_ = raftNode.Shutdown(context.Background())
+			}
 			os.Exit(1)
 		}
 	}
@@ -160,6 +251,14 @@ func main() {
 	if err := b.Close(); err != nil {
 		logger.Error("broker close failed", "err", err)
 		os.Exit(1)
+	}
+	if ctrl != nil {
+		_ = ctrl.Close()
+	}
+	if raftNode != nil {
+		if err := raftNode.Shutdown(shutCtx); err != nil {
+			logger.Warn("raft shutdown incomplete", "err", err)
+		}
 	}
 	logger.Info("brook stopped")
 }

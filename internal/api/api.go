@@ -10,19 +10,21 @@ import (
 type APIKey int16
 
 const (
-	APIProduce         APIKey = 0
-	APIFetch           APIKey = 1
-	APIListOffsets     APIKey = 2
-	APIMetadata        APIKey = 3
-	APIOffsetCommit    APIKey = 8
-	APIOffsetFetch     APIKey = 9
-	APIFindCoordinator APIKey = 10
-	APIJoinGroup       APIKey = 11
-	APIHeartbeat       APIKey = 12
-	APILeaveGroup      APIKey = 13
-	APISyncGroup       APIKey = 14
-	APIApiVersions     APIKey = 18
-	APICreateTopics    APIKey = 19
+	APIProduce            APIKey = 0
+	APIFetch              APIKey = 1
+	APIListOffsets        APIKey = 2
+	APIMetadata           APIKey = 3
+	APIOffsetCommit       APIKey = 8
+	APIOffsetFetch        APIKey = 9
+	APIFindCoordinator    APIKey = 10
+	APIJoinGroup          APIKey = 11
+	APIHeartbeat          APIKey = 12
+	APILeaveGroup         APIKey = 13
+	APISyncGroup          APIKey = 14
+	APIApiVersions        APIKey = 18
+	APICreateTopics       APIKey = 19
+	APIBrokerRegistration APIKey = 62
+	APIBrokerHeartbeat    APIKey = 63
 )
 
 // String returns the canonical name of the API key.
@@ -54,6 +56,10 @@ func (k APIKey) String() string {
 		return "ApiVersions"
 	case APICreateTopics:
 		return "CreateTopics"
+	case APIBrokerRegistration:
+		return "BrokerRegistration"
+	case APIBrokerHeartbeat:
+		return "BrokerHeartbeat"
 	default:
 		return fmt.Sprintf("APIKey(%d)", int16(k))
 	}
@@ -523,3 +529,42 @@ type OffsetFetchResponse struct {
 }
 
 func (*OffsetFetchResponse) APIKey() APIKey { return APIOffsetFetch }
+
+// --- BrokerRegistration ---
+
+// BrokerRegistrationRequest registers a broker with the active controller.
+type BrokerRegistrationRequest struct {
+	NodeID int32
+	Host   string
+	Port   int32
+}
+
+func (*BrokerRegistrationRequest) APIKey() APIKey { return APIBrokerRegistration }
+
+// BrokerRegistrationResponse reports registration status and current controller ID.
+type BrokerRegistrationResponse struct {
+	ErrorCode    ErrorCode
+	ControllerID int32
+	BrokerEpoch  int64
+}
+
+func (*BrokerRegistrationResponse) APIKey() APIKey { return APIBrokerRegistration }
+
+// --- BrokerHeartbeat ---
+
+// BrokerHeartbeatRequest keeps a registered broker alive with the active controller.
+type BrokerHeartbeatRequest struct {
+	NodeID      int32
+	BrokerEpoch int64
+}
+
+func (*BrokerHeartbeatRequest) APIKey() APIKey { return APIBrokerHeartbeat }
+
+// BrokerHeartbeatResponse reports heartbeat status, fencing, and current controller ID.
+type BrokerHeartbeatResponse struct {
+	ErrorCode    ErrorCode
+	ControllerID int32
+	Fenced       bool
+}
+
+func (*BrokerHeartbeatResponse) APIKey() APIKey { return APIBrokerHeartbeat }

@@ -12,34 +12,45 @@ import (
 
 	"github.com/brook/internal/api"
 	"github.com/brook/internal/batch"
+	"github.com/brook/internal/controller"
 	"github.com/brook/internal/group"
 	"github.com/brook/internal/log"
 	"github.com/brook/internal/metrics"
 )
 
+// PeerCaller sends an internal RPC request to a peer broker address.
+type PeerCaller func(ctx context.Context, addr string, req api.Request) (api.Response, error)
+
 // Config configures a single Brook broker core.
 type Config struct {
-	NodeID                 int32
-	DataDir                string
-	AdvertisedAddr         string
-	ListenAddr             string
-	DefaultPartitions      int32
-	OffsetsTopicPartitions int32
-	LogConfig              log.Config
-	GroupConfig            group.Config
-	Metrics                *metrics.Metrics
+	NodeID                   int32
+	DataDir                  string
+	AdvertisedAddr           string
+	ListenAddr               string
+	DefaultPartitions        int32
+	DefaultReplicationFactor int16
+	OffsetsTopicPartitions   int32
+	BrokerSessionTimeout     time.Duration
+	LogConfig                log.Config
+	GroupConfig              group.Config
+	Metrics                  *metrics.Metrics
+	Controller               *controller.Controller
+	PeerAddrs                map[int32]string
+	PeerCall                 PeerCaller
 }
 
 // DefaultConfig returns sensible defaults for a single-node broker.
 func DefaultConfig() Config {
 	return Config{
-		NodeID:                 1,
-		DataDir:                "./data",
-		ListenAddr:             ":9092",
-		DefaultPartitions:      1,
-		OffsetsTopicPartitions: 4,
-		LogConfig:              log.DefaultConfig(),
-		GroupConfig:            group.DefaultConfig(),
+		NodeID:                   1,
+		DataDir:                  "./data",
+		ListenAddr:               ":9092",
+		DefaultPartitions:        1,
+		DefaultReplicationFactor: 1,
+		OffsetsTopicPartitions:   4,
+		BrokerSessionTimeout:     2 * time.Second,
+		LogConfig:                log.DefaultConfig(),
+		GroupConfig:              group.DefaultConfig(),
 	}
 }
 
@@ -54,12 +65,16 @@ type Broker struct {
 	advertisedHost string
 	advertisedPort int32
 
-	mu          sync.RWMutex
-	topics      map[string]*topicState
-	closed      bool
-	purgatory   *purgatory
-	coordinator *group.Coordinator
-	metrics     *metrics.Metrics
+	mu            sync.RWMutex
+	topics        map[string]*topicState
+	closed        bool
+	purgatory     *purgatory
+	coordinator   *group.Coordinator
+	metrics       *metrics.Metrics
+	controller    *controller.Controller
+	metaNotifyCh  chan struct{}
+	clusterStopCh chan struct{}
+	clusterWg     sync.WaitGroup
 }
 
 // Open initializes the broker from cfg.DataDir, recovering existing topics and partition logs.
@@ -99,6 +114,8 @@ func Open(cfg Config) (*Broker, error) {
 		topics:         make(map[string]*topicState),
 		purgatory:      newPurgatory(),
 		metrics:        cfg.Metrics,
+		controller:     cfg.Controller,
+		metaNotifyCh:   make(chan struct{}, 1),
 	}
 
 	for _, tm := range manifest.Topics {
@@ -146,6 +163,13 @@ func Open(cfg Config) (*Broker, error) {
 	if b.metrics != nil {
 		b.metrics.SetStatsProvider(b.statsSnapshot)
 	}
+	if b.controller != nil {
+		b.controller.SetOnUpdate(b.NotifyMetadataUpdate)
+		_ = b.applyMetadataImage(b.controller.Image())
+		b.clusterStopCh = make(chan struct{})
+		b.clusterWg.Add(1)
+		go b.clusterLoop()
+	}
 
 	return b, nil
 }
@@ -160,12 +184,20 @@ func (b *Broker) Close() error {
 	b.closed = true
 	b.purgatory.close()
 	coord := b.coordinator
+	cStop := b.clusterStopCh
 	var allLogs []*log.Log
 	for _, t := range b.topics {
 		allLogs = append(allLogs, t.partitions...)
 	}
 	b.mu.Unlock()
 
+	if b.controller != nil {
+		b.controller.SetOnUpdate(nil)
+	}
+	if cStop != nil {
+		close(cStop)
+		b.clusterWg.Wait()
+	}
 	if coord != nil {
 		_ = coord.Close()
 	}
@@ -187,8 +219,14 @@ func (b *Broker) Handle(ctx context.Context, hdr api.RequestHeader, req api.Requ
 	case *api.ApiVersionsRequest:
 		return b.handleApiVersions(), nil
 	case *api.CreateTopicsRequest:
+		if b.controller != nil {
+			return b.handleClusterCreateTopics(ctx, r), nil
+		}
 		return b.handleCreateTopics(r), nil
 	case *api.MetadataRequest:
+		if b.controller != nil {
+			return b.handleClusterMetadata(r), nil
+		}
 		return b.handleMetadata(r), nil
 	case *api.ProduceRequest:
 		return b.handleProduce(r), nil
@@ -210,6 +248,16 @@ func (b *Broker) Handle(ctx context.Context, hdr api.RequestHeader, req api.Requ
 		return b.coordinator.OffsetCommit(r), nil
 	case *api.OffsetFetchRequest:
 		return b.coordinator.OffsetFetch(r), nil
+	case *api.BrokerRegistrationRequest:
+		if b.controller == nil {
+			return &api.BrokerRegistrationResponse{ErrorCode: api.ErrInvalidRequest}, nil
+		}
+		return b.controller.RegisterBroker(ctx, r), nil
+	case *api.BrokerHeartbeatRequest:
+		if b.controller == nil {
+			return &api.BrokerHeartbeatResponse{ErrorCode: api.ErrInvalidRequest}, nil
+		}
+		return b.controller.HeartbeatBroker(r), nil
 	default:
 		return nil, fmt.Errorf("broker: unsupported request type %T", req)
 	}
@@ -244,6 +292,8 @@ func (b *Broker) handleApiVersions() *api.ApiVersionsResponse {
 			{APIKey: api.APISyncGroup, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APIApiVersions, MinVersion: 0, MaxVersion: 0},
 			{APIKey: api.APICreateTopics, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIBrokerRegistration, MinVersion: 0, MaxVersion: 0},
+			{APIKey: api.APIBrokerHeartbeat, MinVersion: 0, MaxVersion: 0},
 		},
 	}
 }
@@ -411,6 +461,15 @@ func (b *Broker) handleProduce(req *api.ProduceRequest) *api.ProduceResponse {
 				continue
 			}
 
+			if leaderErr := b.checkPartitionLeader(tReq.Topic, pReq.Partition); leaderErr != api.ErrNone {
+				tRes.Partitions[pi] = api.ProducePartitionResult{
+					Partition:  pReq.Partition,
+					ErrorCode:  leaderErr,
+					BaseOffset: -1,
+				}
+				continue
+			}
+
 			pl := b.getPartitionLog(tReq.Topic, pReq.Partition)
 			if pl == nil {
 				tRes.Partitions[pi] = api.ProducePartitionResult{
@@ -542,6 +601,14 @@ func (b *Broker) readFetchOnce(req *api.FetchRequest) (*api.FetchResponse, int64
 			Partitions: make([]api.FetchPartitionResult, len(tReq.Partitions)),
 		}
 		for pi, pReq := range tReq.Partitions {
+			if leaderErr := b.checkPartitionLeader(tReq.Topic, pReq.Partition); leaderErr != api.ErrNone {
+				hasError = true
+				tRes.Partitions[pi] = api.FetchPartitionResult{
+					Partition: pReq.Partition,
+					ErrorCode: leaderErr,
+				}
+				continue
+			}
 			pl := b.getPartitionLog(tReq.Topic, pReq.Partition)
 			if pl == nil {
 				hasError = true
@@ -669,13 +736,41 @@ func (b *Broker) statsSnapshot() metrics.StatsSnapshot {
 		}
 	}
 
+	var raftTerm int64
+	var raftRole int
+	var underRep int
+	if b.controller != nil {
+		t, r, _ := b.controller.RaftStatus()
+		raftTerm = int64(t)
+		raftRole = r
+		img := b.controller.Image()
+		partitionsLed = 0
+		isrMin = 0
+		for name, tInfo := range img.Topics {
+			if name == group.OffsetsTopicName {
+				continue
+			}
+			for _, p := range tInfo.Partitions {
+				if p.Leader == b.cfg.NodeID {
+					partitionsLed++
+				}
+				if len(p.ISR) < len(p.Replicas) {
+					underRep++
+				}
+				if isrMin == 0 || len(p.ISR) < isrMin {
+					isrMin = len(p.ISR)
+				}
+			}
+		}
+	}
+
 	return metrics.StatsSnapshot{
 		PartitionsLed:             partitionsLed,
 		SegmentsTotal:             segmentsTotal,
 		ISRSizeMin:                isrMin,
-		UnderReplicatedPartitions: 0,
-		RaftTerm:                  0,
-		RaftRole:                  0,
+		UnderReplicatedPartitions: underRep,
+		RaftTerm:                  raftTerm,
+		RaftRole:                  raftRole,
 		GroupLags:                 lags,
 	}
 }
@@ -691,6 +786,15 @@ func (b *Broker) handleListOffsets(req *api.ListOffsetsRequest) *api.ListOffsets
 			Partitions: make([]api.ListOffsetsPartitionResult, len(tReq.Partitions)),
 		}
 		for pi, pReq := range tReq.Partitions {
+			if leaderErr := b.checkPartitionLeader(tReq.Topic, pReq.Partition); leaderErr != api.ErrNone {
+				tRes.Partitions[pi] = api.ListOffsetsPartitionResult{
+					Partition: pReq.Partition,
+					ErrorCode: leaderErr,
+					Timestamp: pReq.Timestamp,
+					Offset:    -1,
+				}
+				continue
+			}
 			pl := b.getPartitionLog(tReq.Topic, pReq.Partition)
 			if pl == nil {
 				tRes.Partitions[pi] = api.ListOffsetsPartitionResult{

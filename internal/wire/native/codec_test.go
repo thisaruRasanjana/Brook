@@ -151,6 +151,16 @@ func TestRequestRoundTripAllAPIs(t *testing.T) {
 				Topics:  []api.OffsetFetchTopic{{Topic: "events", Partitions: []int32{0, 1}}},
 			},
 		},
+		{
+			name: "BrokerRegistration",
+			hdr:  api.RequestHeader{APIKey: api.APIBrokerRegistration, APIVersion: 0, CorrelationID: 14, ClientID: "b1"},
+			req:  &api.BrokerRegistrationRequest{NodeID: 1, Host: "127.0.0.1", Port: 9092},
+		},
+		{
+			name: "BrokerHeartbeat",
+			hdr:  api.RequestHeader{APIKey: api.APIBrokerHeartbeat, APIVersion: 0, CorrelationID: 15, ClientID: "b1"},
+			req:  &api.BrokerHeartbeatRequest{NodeID: 1, BrokerEpoch: 42},
+		},
 	}
 
 	for _, tc := range cases {
@@ -345,6 +355,16 @@ func TestResponseRoundTripAllAPIs(t *testing.T) {
 					}},
 				},
 			},
+		},
+		{
+			name:   "BrokerRegistration",
+			corrID: 25,
+			resp:   &api.BrokerRegistrationResponse{ErrorCode: api.ErrNone, ControllerID: 2, BrokerEpoch: 11},
+		},
+		{
+			name:   "BrokerHeartbeat",
+			corrID: 26,
+			resp:   &api.BrokerHeartbeatResponse{ErrorCode: api.ErrNone, ControllerID: 2, Fenced: false},
 		},
 	}
 
