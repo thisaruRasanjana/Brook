@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	version   = "0.1.0-dev (phase-7)"
+	version   = "0.1.0-dev (phase-8)"
 	buildTime = "unknown"
 )
 
