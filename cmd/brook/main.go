@@ -21,11 +21,12 @@ import (
 	"github.com/brook/internal/metrics"
 	"github.com/brook/internal/raft"
 	"github.com/brook/internal/server"
+	"github.com/brook/internal/wire/kafka"
 	"github.com/brook/pkg/client"
 )
 
 var (
-	version   = "0.1.0-dev (phase-6)"
+	version   = "0.1.0-dev (phase-7)"
 	buildTime = "unknown"
 )
 
@@ -45,6 +46,7 @@ func parseLogLevel(levelStr string) slog.Level {
 func main() {
 	versionFlag := flag.Bool("version", false, "print version information and exit")
 	configPath := flag.String("config", "", "path to YAML configuration file")
+	kafkaAddrFlag := flag.String("kafka-addr", "", "optional Kafka wire protocol listen address (e.g. :9095)")
 	pprofFlag := flag.Bool("pprof", false, "enable net/http/pprof endpoints on admin port")
 	flag.Parse()
 
@@ -57,6 +59,9 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
 		os.Exit(1)
+	}
+	if *kafkaAddrFlag != "" {
+		cfg.KafkaAddr = *kafkaAddrFlag
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
@@ -179,6 +184,17 @@ func main() {
 	srvCfg.Observer = m
 	srv := server.New(srvCfg, b, logger)
 
+	var kafkaSrv *server.Server
+	kafkaErrCh := make(chan error, 1)
+	if cfg.KafkaAddr != "" {
+		kCfg := server.DefaultConfig()
+		kCfg.ListenAddr = cfg.KafkaAddr
+		kCfg.MaxFrameSize = cfg.MaxFrameSize
+		kCfg.Observer = m
+		kCfg.Codec = kafka.NewCodec()
+		kafkaSrv = server.New(kCfg, b, logger)
+	}
+
 	var adminSrv *metrics.AdminServer
 	adminErrCh := make(chan error, 1)
 	if cfg.AdminAddr != "" {
@@ -198,12 +214,18 @@ func main() {
 	go func() {
 		errCh <- srv.Start(ctx)
 	}()
+	if kafkaSrv != nil {
+		go func() {
+			kafkaErrCh <- kafkaSrv.Start(ctx)
+		}()
+	}
 
 	logger.Info("brook listening",
 		"version", version,
 		"build_time", buildTime,
 		"node_id", cfg.NodeID,
 		"listen", cfg.ListenAddr,
+		"kafka", cfg.KafkaAddr,
 		"admin", cfg.AdminAddr,
 		"cluster_nodes", len(cfg.ClusterPeers),
 		"pprof", pprofEnabled,
@@ -216,6 +238,22 @@ func main() {
 	case err := <-errCh:
 		if err != nil {
 			logger.Error("server exited with error", "err", err)
+			if kafkaSrv != nil {
+				_ = kafkaSrv.Shutdown(context.Background())
+			}
+			_ = b.Close()
+			if ctrl != nil {
+				_ = ctrl.Close()
+			}
+			if raftNode != nil {
+				_ = raftNode.Shutdown(context.Background())
+			}
+			os.Exit(1)
+		}
+	case err := <-kafkaErrCh:
+		if err != nil {
+			logger.Error("kafka server exited with error", "err", err)
+			_ = srv.Shutdown(context.Background())
 			_ = b.Close()
 			if ctrl != nil {
 				_ = ctrl.Close()
@@ -228,6 +266,9 @@ func main() {
 	case err := <-adminErrCh:
 		if err != nil {
 			logger.Error("admin server exited with error", "err", err)
+			if kafkaSrv != nil {
+				_ = kafkaSrv.Shutdown(context.Background())
+			}
 			_ = srv.Shutdown(context.Background())
 			_ = b.Close()
 			if ctrl != nil {
@@ -245,6 +286,11 @@ func main() {
 	if adminSrv != nil {
 		if err := adminSrv.Shutdown(shutCtx); err != nil {
 			logger.Warn("admin server shutdown incomplete", "err", err)
+		}
+	}
+	if kafkaSrv != nil {
+		if err := kafkaSrv.Shutdown(shutCtx); err != nil {
+			logger.Warn("kafka server shutdown incomplete", "err", err)
 		}
 	}
 	if err := srv.Shutdown(shutCtx); err != nil {

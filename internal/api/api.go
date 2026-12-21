@@ -23,6 +23,7 @@ const (
 	APISyncGroup            APIKey = 14
 	APIApiVersions          APIKey = 18
 	APICreateTopics         APIKey = 19
+	APIInitProducerId       APIKey = 22
 	APIOffsetForLeaderEpoch APIKey = 23
 	APIAlterPartition       APIKey = 56
 	APIBrokerRegistration   APIKey = 62
@@ -58,6 +59,8 @@ func (k APIKey) String() string {
 		return "ApiVersions"
 	case APICreateTopics:
 		return "CreateTopics"
+	case APIInitProducerId:
+		return "InitProducerId"
 	case APIOffsetForLeaderEpoch:
 		return "OffsetForLeaderEpoch"
 	case APIAlterPartition:
@@ -640,3 +643,22 @@ type AlterPartitionResponse struct {
 }
 
 func (*AlterPartitionResponse) APIKey() APIKey { return APIAlterPartition }
+
+// --- InitProducerId ---
+
+// InitProducerIdRequest allocates a producer ID (minimal stub without deduplication in v1).
+type InitProducerIdRequest struct {
+	TransactionalID      string
+	TransactionTimeoutMs int32
+}
+
+func (*InitProducerIdRequest) APIKey() APIKey { return APIInitProducerId }
+
+// InitProducerIdResponse returns the assigned producer ID and epoch.
+type InitProducerIdResponse struct {
+	ErrorCode     ErrorCode
+	ProducerID    int64
+	ProducerEpoch int16
+}
+
+func (*InitProducerIdResponse) APIKey() APIKey { return APIInitProducerId }

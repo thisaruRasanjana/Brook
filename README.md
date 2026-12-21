@@ -4,7 +4,7 @@ A lightweight, Kafka-style distributed commit log written in Go.
 
 Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
 
-> **Current Status:** **Phase 6 complete** (replicated 3-node cluster with Raft metadata consensus, follower fetchers, `HW` & ISR management, leader-epoch truncation, and `acks=all` durability). Kafka wire-protocol compatibility and final hardening/benchmarks are next on the roadmap.
+> **Current Status:** **Phase 7 complete** (hand-written non-flexible Kafka wire-protocol codec with `FileRange` streaming, `acks=0` suppression, `InitProducerId` stub, and dual native/Kafka listeners). Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak testing, and release packaging are next on the roadmap.
 
 ---
 
@@ -26,7 +26,7 @@ Brook is built from the ground up with a focus on clean internal boundaries, low
         │ TCP
 ┌───────▼──────────────────────────────────────┐
 │ Transport: listener, connections, framing     │
-│   wire/native            wire/kafka (Phase 7) │
+│   wire/native            wire/kafka           │
 ├───────────────────────────────────────────────┤
 │ API layer: protocol-agnostic request handlers │
 ├───────────────┬───────────────┬───────────────┤
@@ -56,7 +56,7 @@ brook/
     config/            YAML configuration loader and defaults
     api/               Protocol-agnostic request/response structs and error codes
     wire/native/       Native wire protocol codec and FileRange streaming
-    wire/kafka/        Kafka wire protocol codec (stub)
+    wire/kafka/        Hand-written Kafka wire protocol codec (14 RecordBatch v2 APIs)
     server/            TCP transport listener and ordered request dispatch
     broker/            Partition manager, produce/fetch, purgatory
     group/             Consumer group coordinator, __consumer_offsets, assignors
@@ -86,7 +86,7 @@ brook/
 | **Phase 4** | Prometheus metrics, `pprof`, Grafana dashboard, `brookbench` | Complete | [phase-4.md](docs/phases/phase-4.md) |
 | **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Complete | [phase-5.md](docs/phases/phase-5.md) |
 | **Phase 6** | Partition replication, ISR tracking, high watermark, `acks=all` | Complete | [phase-6.md](docs/phases/phase-6.md) |
-| **Phase 7** | Kafka wire-protocol compatibility & client matrix tests | Planned | — |
+| **Phase 7** | Kafka wire-protocol compatibility & client matrix tests | Complete | [phase-7.md](docs/phases/phase-7.md) |
 | **Phase 8** | Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak tests, release | Planned | — |
 | **Phase 9** | End-to-end AI embedding pipeline demo (Docker Compose) | Planned | — |
 
@@ -160,6 +160,7 @@ Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1
   - [ADR 004: Prometheus Client Library (`client_golang`)](docs/adr/004-prometheus-metrics.md)
   - [ADR 005: Raft Consensus and KRaft-Style Metadata Controller](docs/adr/005-raft-consensus.md)
   - [ADR 006: Partition Replication, High Watermark, and Epoch Truncation](docs/adr/006-partition-replication.md)
+  - [ADR 007: Hand-Written Non-Flexible Kafka Wire Protocol Codec](docs/adr/007-kafka-wire-protocol.md)
 - **Phase Reports:**
   - [Phase 0: Foundations](docs/phases/phase-0.md)
   - [Phase 1: Log Engine and Batch Codec](docs/phases/phase-1.md)
@@ -168,3 +169,4 @@ Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1
   - [Phase 4: Observability and First Benchmarks](docs/phases/phase-4.md)
   - [Phase 5: Raft and Controller](docs/phases/phase-5.md)
   - [Phase 6: Partition Replication](docs/phases/phase-6.md)
+  - [Phase 7: Kafka Wire Protocol Compatibility](docs/phases/phase-7.md)

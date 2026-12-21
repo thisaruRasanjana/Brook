@@ -20,6 +20,7 @@ type Config struct {
 	NodeID                   int32        `yaml:"node.id"`
 	DataDir                  string       `yaml:"data.dir"`
 	ListenAddr               string       `yaml:"listen.addr"`
+	KafkaAddr                string       `yaml:"kafka.addr"`
 	AdvertisedAddr           string       `yaml:"advertised.addr"`
 	AdminAddr                string       `yaml:"admin.addr"`
 	RaftAddr                 string       `yaml:"raft.addr"`
@@ -51,6 +52,7 @@ func Defaults() *Config {
 		NodeID:                   1,
 		DataDir:                  "./data",
 		ListenAddr:               ":9092",
+		KafkaAddr:                "",
 		AdvertisedAddr:           "",
 		AdminAddr:                ":9093",
 		RaftAddr:                 ":9094",
