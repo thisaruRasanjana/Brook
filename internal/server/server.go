@@ -21,6 +21,22 @@ type RequestObserver interface {
 	ObserveRequest(apiName, status string, d time.Duration)
 }
 
+// Codec translates wire protocol frames to and from internal api structs.
+type Codec interface {
+	DecodeRequest(frame []byte) (api.RequestHeader, api.Request, error)
+	WriteResponse(dst io.Writer, hdr api.RequestHeader, req api.Request, resp api.Response) error
+}
+
+type nativeCodec struct{}
+
+func (nativeCodec) DecodeRequest(frame []byte) (api.RequestHeader, api.Request, error) {
+	return native.DecodeRequest(frame)
+}
+
+func (nativeCodec) WriteResponse(dst io.Writer, hdr api.RequestHeader, _ api.Request, resp api.Response) error {
+	return native.WriteResponse(dst, hdr.CorrelationID, resp)
+}
+
 // Config configures the TCP server transport.
 type Config struct {
 	ListenAddr     string
@@ -30,6 +46,7 @@ type Config struct {
 	WriteTimeout   time.Duration
 	MaxConnections int
 	Observer       RequestObserver
+	Codec          Codec
 }
 
 // DefaultConfig returns sensible server defaults.
@@ -63,6 +80,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxConnections <= 0 {
 		c.MaxConnections = d.MaxConnections
+	}
+	if c.Codec == nil {
+		c.Codec = nativeCodec{}
 	}
 	return c
 }
@@ -239,11 +259,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 
-		hdr, req, err := native.DecodeRequest(frame)
+		hdr, req, err := s.cfg.Codec.DecodeRequest(frame)
 		if err != nil {
-			if errors.Is(err, native.ErrUnsupportedAPI) && hdr.APIKey == api.APIApiVersions {
+			if hdr.APIKey == api.APIApiVersions && hdr.CorrelationID != 0 {
 				_ = conn.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
-				if wErr := native.WriteResponse(conn, hdr.CorrelationID, &api.ApiVersionsResponse{
+				if wErr := s.cfg.Codec.WriteResponse(conn, hdr, nil, &api.ApiVersionsResponse{
 					ErrorCode: api.ErrUnsupportedVersion,
 				}); wErr != nil {
 					return
@@ -279,7 +299,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			}
 			return
 		}
-		if err := native.WriteResponse(conn, hdr.CorrelationID, resp); err != nil {
+		if err := s.cfg.Codec.WriteResponse(conn, hdr, req, resp); err != nil {
 			if s.cfg.Observer != nil {
 				s.cfg.Observer.ObserveRequest(hdr.APIKey.String(), "error", time.Since(reqStart))
 			}

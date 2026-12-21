@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/brook/internal/api"
@@ -83,6 +84,7 @@ type Broker struct {
 	metaNotifyCh   chan struct{}
 	clusterStopCh  chan struct{}
 	clusterWg      sync.WaitGroup
+	nextProducerID atomic.Int64
 }
 
 // Open initializes the broker from cfg.DataDir, recovering existing topics and partition logs.
@@ -267,6 +269,12 @@ func (b *Broker) Handle(ctx context.Context, hdr api.RequestHeader, req api.Requ
 			return &api.AlterPartitionResponse{ErrorCode: api.ErrInvalidRequest}, nil
 		}
 		return b.controller.AlterPartition(ctx, r), nil
+	case *api.InitProducerIdRequest:
+		return &api.InitProducerIdResponse{
+			ErrorCode:     api.ErrNone,
+			ProducerID:    b.nextProducerID.Add(1),
+			ProducerEpoch: 0,
+		}, nil
 	case *api.FindCoordinatorRequest:
 		return b.handleFindCoordinator(r), nil
 	case *api.JoinGroupRequest:
