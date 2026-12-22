@@ -85,6 +85,7 @@ ok  	github.com/brook/test	14.138s
 | `kcat` / `kafkacat` | No | Not tested on this host |
 | `kafka-console-producer` / `kafka-console-consumer` / `kafka-topics` | No | Not tested on this host |
 | `rpk` | No | Not tested on this host |
+| `kafka-topics.sh` & `kafka-producer-perf-test.sh` (Apache Kafka `3.8.0` Docker image) | Yes (added in Phase 8) | **PASS** (auto-falls back from `ApiVersions v3` → `v0`; created 4p topic & sent 100k × 1 KB records) |
 | Brook Kafka wire client (`test/phase7_kafka_test.go`) | Yes | **PASS** (1-node full workflow & 3-node replicated cluster) |
 
 ## Known Gaps & Next Steps

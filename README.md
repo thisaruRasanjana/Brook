@@ -4,7 +4,7 @@ A lightweight, Kafka-style distributed commit log written in Go.
 
 Brook is built from the ground up with a focus on clean internal boundaries, low memory overhead, and Kafka-compatible storage semantics (`RecordBatch v2` on disk from day one), progressing phase by phase from a standalone log engine to a clustered broker with Kafka wire-protocol compatibility.
 
-> **Current Status:** **Phase 7 complete** (hand-written non-flexible Kafka wire-protocol codec with `FileRange` streaming, `acks=0` suppression, `InitProducerId` stub, and dual native/Kafka listeners). Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak testing, and release packaging are next on the roadmap.
+> **Current Status:** **All phases complete (Phases 0–9)** — standalone log engine, native & Kafka wire protocols, consumer groups, observability, Raft controller, replication (`acks=all`), soak/leak tests, Docker release packaging, apples-to-apples Kafka 3.8 benchmarks, and an end-to-end Docker Compose AI embedding pipeline demo.
 
 ---
 
@@ -71,6 +71,7 @@ brook/
     phases/            Per-phase implementation & verification reports
   test/                End-to-end integration and chaos tests
   bench/               Single-node benchmark scripts, Docker comparison config, results
+  demo/ai-pipeline/    Docker Compose AI embedding pipeline demo (ingest, workers, vector search)
 ```
 
 ---
@@ -87,8 +88,8 @@ brook/
 | **Phase 5** | Raft consensus with deterministic simulator & cluster controller | Complete | [phase-5.md](docs/phases/phase-5.md) |
 | **Phase 6** | Partition replication, ISR tracking, high watermark, `acks=all` | Complete | [phase-6.md](docs/phases/phase-6.md) |
 | **Phase 7** | Kafka wire-protocol compatibility & client matrix tests | Complete | [phase-7.md](docs/phases/phase-7.md) |
-| **Phase 8** | Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak tests, release | Planned | — |
-| **Phase 9** | End-to-end AI embedding pipeline demo (Docker Compose) | Planned | — |
+| **Phase 8** | Head-to-head benchmarks vs. Kafka KRaft & Redpanda, soak tests, release | Complete | [phase-8.md](docs/phases/phase-8.md) |
+| **Phase 9** | End-to-end AI embedding pipeline demo (Docker Compose) | Complete | [phase-9.md](docs/phases/phase-9.md) |
 
 ---
 
@@ -111,8 +112,14 @@ make build
 # Run with default configuration (emits structured JSON logs)
 ./bin/brook
 
-# Run with a custom YAML configuration file
-./bin/brook --config path/to/config.yaml
+# Build static release binaries into bin/
+make release
+
+# Build minimal non-root Docker image (requires running Docker daemon)
+make docker-build
+
+# Run with optional Kafka wire listener alongside native listener
+./bin/brook --kafka-addr :9095
 ```
 
 ### Test, Lint & Benchmarks
@@ -170,3 +177,5 @@ Measured directly on Apple M2 (`darwin/arm64`) with `SyncOS`, 1,000 batches × 1
   - [Phase 5: Raft and Controller](docs/phases/phase-5.md)
   - [Phase 6: Partition Replication](docs/phases/phase-6.md)
   - [Phase 7: Kafka Wire Protocol Compatibility](docs/phases/phase-7.md)
+  - [Phase 8: Soak Tests, Benchmarks, and Release Packaging](docs/phases/phase-8.md)
+  - [Phase 9: End-to-End AI Embedding Pipeline Demo](docs/phases/phase-9.md)
