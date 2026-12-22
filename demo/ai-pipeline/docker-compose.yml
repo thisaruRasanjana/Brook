@@ -1,0 +1,57 @@
+services:
+  brook:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    command: ["--config", "/etc/brook/brook.yaml"]
+    volumes:
+      - ./brook.yaml:/etc/brook/brook.yaml:ro
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+      - "9095:9095"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9093/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  embed-worker:
+    build:
+      context: ../..
+      dockerfile: demo/ai-pipeline/Dockerfile
+    command: ["worker", "--broker", "brook:9092"]
+    depends_on:
+      brook:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+    restart: on-failure
+
+  index:
+    build:
+      context: ../..
+      dockerfile: demo/ai-pipeline/Dockerfile
+    command: ["index", "--broker", "brook:9092", "--http", ":8080"]
+    depends_on:
+      brook:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  ingest:
+    build:
+      context: ../..
+      dockerfile: demo/ai-pipeline/Dockerfile
+    command: ["ingest", "--broker", "brook:9092"]
+    depends_on:
+      brook:
+        condition: service_healthy
+      index:
+        condition: service_healthy
+    restart: "no"

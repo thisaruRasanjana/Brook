@@ -1,0 +1,10 @@
+node.id: 1
+data.dir: /var/lib/brook/data
+listen.addr: ":9092"
+kafka.addr: ":9095"
+advertised.addr: "brook:9092"
+admin.addr: ":9093"
+log.level: "info"
+sync.mode: "os"
+default.partitions: 4
+offsets.topic.partitions: 4
